@@ -98,19 +98,29 @@ public static class WebApp
             if (to < from) (from, to) = (to, from);
             if (to.DayNumber - from.DayNumber > 730) from = to.AddDays(-730);   // two years is plenty, and bounds one query
 
+            // Filters: each is optional, and a value that is not understood is simply ignored. Text (sender, subject, account) is cleaned and
+            // cut short and then only ever bound as a query parameter; the status must be the exact name of one of the fixed groups.
+            // The account is not checked against a list: one with no rows just matches nothing.
+            var status = ParseStatus(ctx.Request.Query["status"]);
+            var sender = MessageFilter.CleanText(ctx.Request.Query["sender"]);
+            var subject = MessageFilter.CleanText(ctx.Request.Query["subject"]);
+            var account = MessageFilter.CleanText(ctx.Request.Query["account"]);
+
             var page = int.TryParse(ctx.Request.Query["page"], NumberStyles.None, CultureInfo.InvariantCulture, out var p) ? Math.Clamp(p, 1, 100000) : 1;
             var size = s.Options.PageSize;
             try
             {
                 var start = StartOfDay(from, tz); var end = StartOfDay(to.AddDays(1), tz);
-                var result = await s.Reader.ReadAsync(new MessageLogQuery(start, end, (page - 1) * size, size), ctx.RequestAborted);
+                var filter = new MessageFilter(account, status, sender, subject);
+                var result = await s.Reader.ReadAsync(new MessageLogQuery(start, end, (page - 1) * size, size, filter), ctx.RequestAborted);
                 var pages = Math.Max(1, (result.Total + size - 1) / size);
                 if (page > pages)   // a page past the end shows the last one, not an empty list
                 {
                     page = pages;
-                    result = await s.Reader.ReadAsync(new MessageLogQuery(start, end, (page - 1) * size, size), ctx.RequestAborted);
+                    result = await s.Reader.ReadAsync(new MessageLogQuery(start, end, (page - 1) * size, size, filter), ctx.RequestAborted);
                 }
-                var view = new MessagesView(result.Rows, result.Total, from, to, Math.Min(page, pages), pages, size, tz, s.Links, s.DetailDays);
+                var view = new MessagesView(result.Rows, result.Total, from, to, Math.Min(page, pages), pages, size, tz, s.Links, s.DetailDays,
+                    filter, result.Accounts ?? []);
                 return Html(ctx, Pages.Messages(view, Nonce(ctx)));
             }
             catch (MessageLogUnavailableException)
@@ -157,6 +167,10 @@ public static class WebApp
 
     private static IResult Html(HttpContext ctx, string html, int status = StatusCodes.Status200OK) =>
         Results.Text(html, "text/html", System.Text.Encoding.UTF8, status);
+
+    /// <summary>Only the exact name of a status group. Numbers, other capitals and anything else are ignored.</summary>
+    internal static StatusGroup? ParseStatus(string? s) =>
+        s is not null && Enum.GetNames<StatusGroup>().Contains(s, StringComparer.Ordinal) ? Enum.Parse<StatusGroup>(s) : null;
 
     /// <summary>Strict yyyy-MM-dd only (what a date input sends). Anything else is ignored and the default applies.</summary>
     internal static DateOnly? ParseDate(string? s) =>

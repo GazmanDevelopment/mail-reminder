@@ -26,7 +26,7 @@ public sealed class MailLinks(IOptions<AccountsOptions> accounts)
 
 public sealed record MessagesView(
     IReadOnlyList<MessageLogRow> Rows, int Total, DateOnly From, DateOnly To, int Page, int PageCount, int PageSize,
-    TimeZoneInfo TimeZone, MailLinks Links, int DetailDays = 0);
+    TimeZoneInfo TimeZone, MailLinks Links, int DetailDays = 0, MessageFilter? Filter = null, IReadOnlyList<string>? Accounts = null);
 
 /// <summary>
 /// All HTML is built here and every value that did not come from a constant goes through <see cref="Enc"/>. Email-derived text (the
@@ -53,8 +53,8 @@ public static class Pages
         .bar{background:#fff;border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:14px;box-shadow:0 1px 2px rgba(13,83,2,.06)}
         label{margin-right:8px;font-weight:700;font-size:14px}
         label.block{display:block;margin:0 0 10px}   /* room for the 5px focus ring between the label and the box */
-        input{font:inherit;padding:6px 9px;border:1px solid #c9bf9f;border-radius:5px;background:#fff;color:var(--ink)}
-        input:focus,button:focus,a:focus{outline:3px solid var(--green);outline-offset:2px}
+        input,select{font:inherit;padding:6px 9px;border:1px solid #c9bf9f;border-radius:5px;background:#fff;color:var(--ink)}
+        input:focus,select:focus,button:focus,a:focus{outline:3px solid var(--green);outline-offset:2px}
         .top button:focus{outline-color:var(--cream)}
         button{font:inherit;font-weight:700;letter-spacing:.06em;text-transform:uppercase;font-size:13px;padding:8px 16px;border:2px solid var(--green);border-radius:5px;background:var(--green);color:var(--cream);cursor:pointer}
         button:hover{background:var(--green-dark);border-color:var(--green-dark)}
@@ -75,6 +75,10 @@ public static class Pages
         .EventCreated{background:#dcefd3;color:#0d5302}.NothingToDo{background:#ece8da;color:#4a4a3c}
         .NeedsYou{background:var(--cream);color:#6b4a00}.Failed{background:#f8d9d3;color:#7f1d1d}.Shadow{background:#dce7ec;color:#2f4a57}
         .yes{color:var(--green);font-weight:700}.no{color:#7a4b00;font-weight:700}.check{color:var(--muted);font-weight:700}
+        .filters{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:flex-end}
+        .filters .f{display:flex;flex-direction:column;gap:4px}
+        .filters label{margin:0}
+        .filters .f input[type=text]{width:15em;max-width:100%}
         .muted{color:var(--muted);font-size:14px}.err{color:#7f1d1d;font-weight:700;margin:8px 0}
         .login{max-width:360px;margin:10vh auto 0;padding:22px}
         .login h1{margin-bottom:10px}
@@ -105,14 +109,14 @@ public static class Pages
     {
         var sb = new StringBuilder();
         sb.Append("<h1>Processed mail</h1>");
-        sb.Append($"<form class=\"bar\" method=\"get\" action=\"/\"><label for=\"from\">From</label><input id=\"from\" name=\"from\" type=\"date\" value=\"{Iso(v.From)}\">");
-        sb.Append($"<label for=\"to\">To</label><input id=\"to\" name=\"to\" type=\"date\" value=\"{Iso(v.To)}\"> <button type=\"submit\">Show</button></form>");
-        sb.Append($"<p class=\"muted\">{v.Total.ToString(CultureInfo.InvariantCulture)} email{(v.Total == 1 ? "" : "s")} received {Fmt(v.From)} to {Fmt(v.To)}. ")
+        AppendFilterForm(sb, v);
+        var filtered = v.Filter is { IsEmpty: false };
+        sb.Append($"<p class=\"muted\">{v.Total.ToString(CultureInfo.InvariantCulture)} email{(v.Total == 1 ? "" : "s")} received {Fmt(v.From)} to {Fmt(v.To)}{(filtered ? ", matching your filters" : "")}. ")
           .Append("\"Safe to archive\": the app made an event from everything it found. \"Glance first\": it found nothing in the email, so archive it only if it is not a bill or appointment. \"Keep for now\": something is waiting on you, or no event exists yet. This is advice only: the page cannot change your mail.")
           .Append(v.DetailDays > 0 ? $" The page lists the last {v.DetailDays.ToString(CultureInfo.InvariantCulture)} days: subjects and senders are removed after that." : "")
           .Append("</p>");
 
-        if (v.Rows.Count == 0) sb.Append("<p>Nothing in this range.</p>");
+        if (v.Rows.Count == 0) sb.Append(filtered ? "<p>Nothing matches these filters in this range.</p>" : "<p>Nothing in this range.</p>");
         else
         {
             sb.Append("<div class=\"wrap\"><table><thead><tr><th>Received</th><th>Account</th><th>From</th><th>Subject</th><th>Status</th><th>What it found</th><th>Archive?</th><th></th></tr></thead><tbody>");
@@ -157,12 +161,54 @@ public static class Pages
     private static void AppendPager(StringBuilder sb, MessagesView v)
     {
         if (v.PageCount <= 1) return;
-        string Href(int page) => $"/?from={Iso(v.From)}&amp;to={Iso(v.To)}&amp;page={page.ToString(CultureInfo.InvariantCulture)}";
+        // The filter text came from the address, so it is URL-encoded for the link and the whole link is then HTML-escaped.
+        string Href(int page) => Enc($"/?{Query(v)}&page={page.ToString(CultureInfo.InvariantCulture)}");
         sb.Append("<p>");
         if (v.Page > 1) sb.Append($"<a href=\"{Href(v.Page - 1)}\">Newer</a> ");
         sb.Append($"Page {v.Page.ToString(CultureInfo.InvariantCulture)} of {v.PageCount.ToString(CultureInfo.InvariantCulture)}");
         if (v.Page < v.PageCount) sb.Append($" <a href=\"{Href(v.Page + 1)}\">Older</a>");
         sb.Append("</p>");
+    }
+
+    private static void AppendFilterForm(StringBuilder sb, MessagesView v)
+    {
+        var f = v.Filter ?? new MessageFilter();
+        sb.Append("<form class=\"bar filters\" method=\"get\" action=\"/\">");
+        sb.Append($"<div class=\"f\"><label for=\"from\">From</label><input id=\"from\" name=\"from\" type=\"date\" value=\"{Iso(v.From)}\"></div>");
+        sb.Append($"<div class=\"f\"><label for=\"to\">To</label><input id=\"to\" name=\"to\" type=\"date\" value=\"{Iso(v.To)}\"></div>");
+
+        sb.Append("<div class=\"f\"><label for=\"status\">Status</label><select id=\"status\" name=\"status\"><option value=\"\">All</option>");
+        foreach (var g in Enum.GetValues<StatusGroup>())
+            sb.Append($"<option value=\"{g}\"{(f.Status == g ? " selected" : "")}>{Enc(MessageStatus.Label(g))}</option>");
+        sb.Append("</select></div>");
+
+        // Accounts are offered only when there is a choice. One that was asked for but has no rows stays selectable so the form shows what is applied.
+        var accounts = (v.Accounts ?? []).ToList();
+        if (f.Account is not null && !accounts.Contains(f.Account)) accounts.Add(f.Account);
+        if (accounts.Count > 1 || f.Account is not null)
+        {
+            sb.Append("<div class=\"f\"><label for=\"account\">Account</label><select id=\"account\" name=\"account\"><option value=\"\">All</option>");
+            foreach (var a in accounts) sb.Append($"<option value=\"{Enc(a)}\"{(a == f.Account ? " selected" : "")}>{Enc(a)}</option>");
+            sb.Append("</select></div>");
+        }
+
+        sb.Append($"<div class=\"f\"><label for=\"sender\">Sender contains</label><input id=\"sender\" name=\"sender\" type=\"text\" maxlength=\"{MessageFilter.MaxText}\" value=\"{Enc(f.Sender)}\" autocomplete=\"off\"></div>");
+        sb.Append($"<div class=\"f\"><label for=\"subject\">Subject contains</label><input id=\"subject\" name=\"subject\" type=\"text\" maxlength=\"{MessageFilter.MaxText}\" value=\"{Enc(f.Subject)}\" autocomplete=\"off\"></div>");
+        sb.Append("<div class=\"f\"><span><button type=\"submit\">Show</button>");
+        if (!f.IsEmpty) sb.Append($" <a href=\"{Enc($"/?from={Iso(v.From)}&to={Iso(v.To)}")}\">Clear filters</a>");
+        sb.Append("</span></div></form>");
+    }
+
+    /// <summary>The address query for this view: the dates and any filters, each value URL-encoded.</summary>
+    private static string Query(MessagesView v)
+    {
+        var q = new StringBuilder($"from={Iso(v.From)}&to={Iso(v.To)}");
+        var f = v.Filter;
+        if (f?.Status is { } g) q.Append("&status=").Append(g);
+        if (f?.Account is not null) q.Append("&account=").Append(Uri.EscapeDataString(f.Account));
+        if (f?.Sender is not null) q.Append("&sender=").Append(Uri.EscapeDataString(f.Sender));
+        if (f?.Subject is not null) q.Append("&subject=").Append(Uri.EscapeDataString(f.Subject));
+        return q.ToString();
     }
 
     private static string Iso(DateOnly d) => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);

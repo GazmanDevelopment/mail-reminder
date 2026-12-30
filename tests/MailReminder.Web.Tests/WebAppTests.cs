@@ -23,12 +23,13 @@ public sealed class FakeReader : IMessageLogReader
     public List<MessageLogRow> Rows { get; } = [];
     public MessageLogQuery? LastQuery { get; private set; }
     public bool Unavailable { get; set; }
+    public List<string> Accounts { get; } = ["ms-personal", "gmail"];
 
     public Task<MessageLogPage> ReadAsync(MessageLogQuery query, CancellationToken ct)
     {
         LastQuery = query;
         if (Unavailable) throw new MessageLogUnavailableException(new InvalidOperationException("no database"));
-        return Task.FromResult(new MessageLogPage(Rows.Skip(query.Skip).Take(query.Take).ToList(), Rows.Count));
+        return Task.FromResult(new MessageLogPage(Rows.Skip(query.Skip).Take(query.Take).ToList(), Rows.Count, Accounts));
     }
 }
 
@@ -441,6 +442,90 @@ public class WebAppTests
 
         h.Reader.LastQuery!.Skip.ShouldBe(20);
         (await (await h.GetAsync("/?page=500", cookie)).Content.ReadAsStringAsync()).ShouldContain("Page 3 of 3");
+    }
+
+    [Fact]
+    public async Task Filters_in_the_address_reach_the_reader_cleaned_and_the_form_shows_what_is_applied()
+    {
+        await using var h = await WebHarness.StartAsync();
+        var html = await (await h.GetAsync("/?status=NeedsYou&account=gmail&sender=Bright%20Dental&subject=%20%20Friday%0D%0Abooking%20", await h.SignInAsync())).Content.ReadAsStringAsync();
+
+        var f = h.Reader.LastQuery!.Filter!;
+        (f.Status, f.Account, f.Sender, f.Subject).ShouldBe((StatusGroup.NeedsYou, "gmail", "Bright Dental", "Friday booking"));
+        html.ShouldContain("<option value=\"NeedsYou\" selected>");
+        html.ShouldContain("<option value=\"gmail\" selected>");
+        html.ShouldContain("name=\"sender\" type=\"text\" maxlength=\"100\" value=\"Bright Dental\"");
+        html.ShouldContain("value=\"Friday booking\"");
+        html.ShouldContain("matching your filters");
+        html.ShouldContain("Clear filters");
+    }
+
+    [Fact]
+    public async Task With_no_filters_the_reader_gets_an_empty_filter_and_the_page_has_no_clear_link()
+    {
+        await using var h = await WebHarness.StartAsync();
+        var html = await (await h.GetAsync("/", await h.SignInAsync())).Content.ReadAsStringAsync();
+        h.Reader.LastQuery!.Filter!.IsEmpty.ShouldBeTrue();
+        html.ShouldNotContain("Clear filters");
+        html.ShouldNotContain("matching your filters");
+    }
+
+    [Theory]
+    [InlineData("status=1")]               // a number is not a group, even though it would parse as one
+    [InlineData("status=needsyou")]        // exact names only
+    [InlineData("status=NeedsYou,Failed")]
+    [InlineData("status=Nope")]
+    [InlineData("status=")]
+    [InlineData("sender=")]
+    [InlineData("sender=%20%20%E2%80%AE")] // only spaces and a direction override: nothing left
+    public async Task A_filter_that_is_not_understood_or_empty_is_ignored(string query)
+    {
+        await using var h = await WebHarness.StartAsync();
+        (await h.GetAsync("/?" + query, await h.SignInAsync())).StatusCode.ShouldBe(HttpStatusCode.OK);
+        h.Reader.LastQuery!.Filter!.IsEmpty.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task Filter_text_is_cut_to_a_hundred_characters_and_cannot_break_out_of_the_form()
+    {
+        await using var h = await WebHarness.StartAsync();
+        var html = await (await h.GetAsync("/?sender=" + new string('a', 500) + "&subject=%22%3E%3Cscript%3Ealert(1)%3C/script%3E&account=%22%3E%3Cimg%20src=x%3E", await h.SignInAsync())).Content.ReadAsStringAsync();
+
+        h.Reader.LastQuery!.Filter!.Sender!.Length.ShouldBe(100);
+        html.ShouldNotContain("<script", Case.Insensitive);
+        html.ShouldNotContain("<img", Case.Insensitive);
+        html.ShouldContain("&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;");
+    }
+
+    [Fact]
+    public async Task The_account_choice_appears_only_when_there_is_more_than_one_account()
+    {
+        await using var h = await WebHarness.StartAsync();
+        var cookie = await h.SignInAsync();
+        (await (await h.GetAsync("/", cookie)).Content.ReadAsStringAsync()).ShouldContain("id=\"account\"");
+
+        h.Reader.Accounts.Clear(); h.Reader.Accounts.Add("ms-personal");
+        (await (await h.GetAsync("/", cookie)).Content.ReadAsStringAsync()).ShouldNotContain("id=\"account\"");
+    }
+
+    [Fact]
+    public async Task The_pager_keeps_the_dates_and_filters_encoded_and_escaped()
+    {
+        await using var h = await WebHarness.StartAsync();
+        for (var i = 0; i < 25; i++) h.Reader.Rows.Add(WebHarness.Row($"m{i}", MessageOutcome.NoItems));
+        var html = await (await h.GetAsync("/?status=Failed&sender=a%26b%20%22c%22&page=2", await h.SignInAsync())).Content.ReadAsStringAsync();
+
+        html.ShouldContain("status=Failed&amp;sender=a%26b%20%22c%22&amp;page=3");   // %26 and %22 survive as data, not as new parameters or a closed attribute
+        html.ShouldContain("status=Failed&amp;sender=a%26b%20%22c%22&amp;page=1");
+    }
+
+    [Fact]
+    public async Task A_filter_with_no_matches_says_so_and_does_not_claim_the_range_is_empty()
+    {
+        await using var h = await WebHarness.StartAsync();
+        h.Reader.Rows.Clear();
+        var html = await (await h.GetAsync("/?status=Failed", await h.SignInAsync())).Content.ReadAsStringAsync();
+        html.ShouldContain("Nothing matches these filters in this range.");
     }
 
     [Fact]

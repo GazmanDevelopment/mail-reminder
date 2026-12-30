@@ -76,9 +76,29 @@ public sealed record MessageLogRow(
     string? Sender = null,      // "Name <address>", cleaned; null for rows from before v0.9.0 or after retention blanked it
     string? Subject = null);
 
-public sealed record MessageLogQuery(DateTimeOffset From, DateTimeOffset ToExclusive, int Skip, int Take);
+/// <summary>
+/// What to narrow the list to, on top of the date range. Every part is optional and they all have to match. The two text parts are
+/// "contains" searches that ignore capitals (for ordinary letters); the reader treats them as plain text, never as a pattern.
+/// </summary>
+public sealed record MessageFilter(string? Account = null, StatusGroup? Status = null, string? Sender = null, string? Subject = null)
+{
+    public const int MaxText = 100;
+    public bool IsEmpty => Account is null && Status is null && Sender is null && Subject is null;
 
-public sealed record MessageLogPage(IReadOnlyList<MessageLogRow> Rows, int Total);
+    /// <summary>Text typed into a filter box: cleaned like stored subjects are, cut to <see cref="MaxText"/>, and null when nothing is left.</summary>
+    public static string? CleanText(string? text)
+    {
+        var c = MessageDetails.Clean(text, MaxText + 1);   // one over, so that "cut short" can be told from "typed an ellipsis"
+        if (c is null || c.Length <= MaxText) return c;
+        c = c[..MaxText];
+        return char.IsHighSurrogate(c[^1]) ? c[..^1] : c;
+    }
+}
+
+public sealed record MessageLogQuery(DateTimeOffset From, DateTimeOffset ToExclusive, int Skip, int Take, MessageFilter? Filter = null);
+
+/// <summary><paramref name="Accounts"/>: every account that has a row in the log (not only those matching), so the page can offer them as choices.</summary>
+public sealed record MessageLogPage(IReadOnlyList<MessageLogRow> Rows, int Total, IReadOnlyList<string>? Accounts = null);
 
 /// <summary>The message log cannot be read yet (the database is missing or not migrated). It clears once the worker has started.</summary>
 public sealed class MessageLogUnavailableException(Exception inner) : Exception("The message log is not available yet.", inner);
@@ -103,6 +123,19 @@ public static class MessageStatus
         MessageOutcome.NoItems or MessageOutcome.SkippedFilter or MessageOutcome.SkippedNativeInvite => StatusGroup.NothingToDo,
         MessageOutcome.Review or MessageOutcome.Rejected => StatusGroup.NeedsYou,
         _ => StatusGroup.Failed,
+    };
+
+    /// <summary>Every outcome that falls in the group.</summary>
+    public static IReadOnlyList<MessageOutcome> Outcomes(StatusGroup group) =>
+        [.. Enum.GetValues<MessageOutcome>().Where(o => Group(o) == group)];
+
+    public static string Label(StatusGroup group) => group switch
+    {
+        StatusGroup.EventCreated => "Event created",
+        StatusGroup.Shadow => "Shadow mode",
+        StatusGroup.NothingToDo => "Nothing found or skipped",
+        StatusGroup.NeedsYou => "Needs you (review or rejected)",
+        _ => "Failed",
     };
 
     public static string Label(MessageOutcome outcome, int attempts) => outcome switch

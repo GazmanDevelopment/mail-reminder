@@ -38,14 +38,13 @@ public sealed class SqliteMessageLogReader : IMessageLogReader
             await pragma.ExecuteNonQueryAsync(ct);
         }
 
-        var from = Iso(query.From); var to = Iso(query.ToExclusive);
+        var (where, bind) = Where(query);
 
         int total;
         await using (var count = conn.CreateCommand())
         {
-            count.CommandText = "SELECT COUNT(*) FROM processed_messages WHERE received_at >= $f AND received_at < $t";
-            count.Parameters.AddWithValue("$f", from);
-            count.Parameters.AddWithValue("$t", to);
+            count.CommandText = "SELECT COUNT(*) FROM processed_messages WHERE " + where;
+            bind(count);
             total = Convert.ToInt32(await count.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
         }
 
@@ -55,11 +54,9 @@ public sealed class SqliteMessageLogReader : IMessageLogReader
             list.CommandText =
                 """
                 SELECT account_id, message_id, received_at, processed_at, outcome, attempts, sender_domain, items_waiting, sender, subject
-                FROM processed_messages WHERE received_at >= $f AND received_at < $t
-                ORDER BY received_at DESC, rowid DESC LIMIT $take OFFSET $skip
-                """;
-            list.Parameters.AddWithValue("$f", from);
-            list.Parameters.AddWithValue("$t", to);
+                FROM processed_messages WHERE
+                """ + " " + where + " ORDER BY received_at DESC, rowid DESC LIMIT $take OFFSET $skip";
+            bind(list);
             list.Parameters.AddWithValue("$take", Math.Clamp(query.Take, 1, 500));
             list.Parameters.AddWithValue("$skip", Math.Max(0, query.Skip));
             await using var r = await list.ExecuteReaderAsync(ct);
@@ -76,8 +73,52 @@ public sealed class SqliteMessageLogReader : IMessageLogReader
         foreach (var row in rows)
             result.Add(new MessageLogRow(row.Account, row.Message, row.Received, row.Processed, row.Outcome, row.Attempts, row.Domain,
                 await ReadItemsAsync(conn, row.Account, row.Message, ct), row.Waiting, row.Sender, row.Subject));
-        return new MessageLogPage(result, total);
+
+        var accounts = new List<string>();
+        await using (var distinct = conn.CreateCommand())
+        {
+            distinct.CommandText = "SELECT DISTINCT account_id FROM processed_messages ORDER BY account_id LIMIT 50";
+            await using var r = await distinct.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct)) accounts.Add(r.GetString(0));
+        }
+        return new MessageLogPage(result, total, accounts);
     }
+
+    /// <summary>
+    /// The WHERE clause, built only from fixed text. Every value the person typed travels as a parameter, and the % and _ they might type
+    /// are escaped so they match themselves instead of acting as wildcards. SQLite's LIKE ignores capitals for ASCII letters only.
+    /// </summary>
+    internal static (string Sql, Action<SqliteCommand> Bind) Where(MessageLogQuery query)
+    {
+        var parts = new List<string> { "received_at >= $f", "received_at < $t" };
+        var f = query.Filter;
+        var outcomes = f?.Status is { } g ? MessageStatus.Outcomes(g) : [];
+        if (f?.Account is not null) parts.Add("account_id = $account");
+        if (f?.Status is { } status)
+        {
+            var inGroup = "outcome IN (" + string.Join(", ", outcomes.Select((_, i) => "$o" + i.ToString(CultureInfo.InvariantCulture))) + ")";
+            // The list shows an outcome it does not recognise as Failed (see Read), so the Failed filter has to find those too.
+            parts.Add(status == StatusGroup.Failed
+                ? "(" + inGroup + " OR outcome NOT IN (" + string.Join(", ", Enum.GetNames<MessageOutcome>().Select((_, i) => "$k" + i.ToString(CultureInfo.InvariantCulture))) + "))"
+                : inGroup);
+        }
+        if (f?.Sender is not null) parts.Add("(sender LIKE $sender ESCAPE '\\' OR sender_domain LIKE $sender ESCAPE '\\')");
+        if (f?.Subject is not null) parts.Add("subject LIKE $subject ESCAPE '\\'");
+
+        return (string.Join(" AND ", parts), cmd =>
+        {
+            cmd.Parameters.AddWithValue("$f", Iso(query.From));
+            cmd.Parameters.AddWithValue("$t", Iso(query.ToExclusive));
+            if (f?.Account is not null) cmd.Parameters.AddWithValue("$account", f.Account);
+            for (var i = 0; i < outcomes.Count; i++) cmd.Parameters.AddWithValue("$o" + i.ToString(CultureInfo.InvariantCulture), outcomes[i].ToString());
+            if (f?.Status == StatusGroup.Failed)
+                foreach (var (name, i) in Enum.GetNames<MessageOutcome>().Select((n, i) => (n, i))) cmd.Parameters.AddWithValue("$k" + i.ToString(CultureInfo.InvariantCulture), name);
+            if (f?.Sender is not null) cmd.Parameters.AddWithValue("$sender", Contains(f.Sender));
+            if (f?.Subject is not null) cmd.Parameters.AddWithValue("$subject", Contains(f.Subject));
+        });
+    }
+
+    private static string Contains(string text) => "%" + text.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
 
     private static async Task<IReadOnlyList<MessageLogItem>> ReadItemsAsync(SqliteConnection conn, string account, string message, CancellationToken ct)
     {

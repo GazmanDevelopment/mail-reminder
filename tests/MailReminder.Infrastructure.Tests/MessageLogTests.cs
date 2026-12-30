@@ -372,6 +372,176 @@ public class SqliteMessageLogReaderTests : IDisposable
         return File.ReadAllText(Path.Combine(dir!.FullName, "src", "MailReminder.Infrastructure", "Persistence", "SqliteMessageLogReader.cs"));
     }
 
+    // ---- filters ----
+    private async Task<SqliteMessageLogReader> Filterable()
+    {
+        var (store, reader) = await Open();
+        var day = new DateTimeOffset(2026, 12, 5, 2, 0, 0, TimeSpan.Zero);
+        async Task Add(string id, MessageOutcome outcome, string? sender, string? subject, string? domain = "x.example", string account = "ms-personal", int hours = 0)
+        {
+            var c = WithDetails(Commit(id, day.AddHours(hours), outcome, domain), sender!, subject!);
+            c = c with { Message = c.Message with { AccountId = account }, SenderDisplay = sender, Subject = subject };
+            await store.CommitMessageAsync(c, default);
+        }
+        await Add("dentist", MessageOutcome.Shadow, "Bright Dental <reception@dentist.example>", "Your appointment on Friday", "dentist.example", hours: 1);
+        await Add("energy", MessageOutcome.Written, "Energy Co <bills@energy.example>", "Your bill is ready", "energy.example", hours: 2);
+        await Add("promo", MessageOutcome.SkippedFilter, "Shop 100% Off <deals@shop.example>", "Sale_now on", "shop.example", account: "gmail", hours: 3);
+        await Add("broken", MessageOutcome.Error, "Water Co <a@water.example>", "Notice", "water.example", account: "gmail", hours: 4);
+        await Add("old", MessageOutcome.NoItems, null, null, "legacy.example", hours: 5);   // from before senders were saved, or after retention blanked them
+        return reader;
+    }
+
+    private static MessageLogQuery Q(MessageFilter f, int take = 50) => new(Wide0, Wide1, 0, take, f);
+    private static string[] Ids(MessageLogPage p) => [.. p.Rows.Select(r => r.MessageId).OrderBy(x => x, StringComparer.Ordinal)];
+
+    [Fact]
+    public async Task No_filter_or_an_empty_one_returns_everything()
+    {
+        var reader = await Filterable();
+        Ids(await reader.ReadAsync(Q(new MessageFilter()), default)).ShouldBe(["broken", "dentist", "energy", "old", "promo"]);
+        Ids(await reader.ReadAsync(new MessageLogQuery(Wide0, Wide1, 0, 50), default)).Length.ShouldBe(5);
+    }
+
+    [Theory]
+    [InlineData("bright", "dentist")]                  // the name, any capitals
+    [InlineData("BILLS@energy", "energy")]             // the address
+    [InlineData("reception@dentist.example", "dentist")]
+    [InlineData("legacy", "old")]                      // the domain, for a row with no saved sender
+    [InlineData("example", "broken,dentist,energy,old,promo")]
+    [InlineData("nobody", "")]
+    public async Task The_sender_filter_matches_part_of_the_name_address_or_domain(string text, string expected)
+    {
+        var reader = await Filterable();
+        var page = await reader.ReadAsync(Q(new MessageFilter(Sender: text)), default);
+        string.Join(",", Ids(page)).ShouldBe(expected);
+        page.Total.ShouldBe(expected.Length == 0 ? 0 : expected.Split(',').Length);
+    }
+
+    [Theory]
+    [InlineData("friday", "dentist")]
+    [InlineData("YOUR", "dentist,energy")]
+    [InlineData("zzz", "")]
+    public async Task The_subject_filter_matches_part_of_the_subject(string text, string expected)
+    {
+        var reader = await Filterable();
+        string.Join(",", Ids(await reader.ReadAsync(Q(new MessageFilter(Subject: text)), default))).ShouldBe(expected);
+    }
+
+    [Theory]
+    [InlineData(StatusGroup.EventCreated, "energy")]
+    [InlineData(StatusGroup.Shadow, "dentist")]
+    [InlineData(StatusGroup.NothingToDo, "old,promo")]
+    [InlineData(StatusGroup.Failed, "broken")]
+    [InlineData(StatusGroup.NeedsYou, "")]
+    public async Task The_status_filter_covers_every_outcome_in_the_group(StatusGroup group, string expected)
+    {
+        var reader = await Filterable();
+        string.Join(",", Ids(await reader.ReadAsync(Q(new MessageFilter(Status: group)), default))).ShouldBe(expected);
+    }
+
+    [Fact]
+    public async Task An_outcome_the_list_cannot_name_shows_as_failed_and_so_the_failed_filter_finds_it()
+    {
+        var reader = await Filterable();
+        SqliteConnection.ClearAllPools();
+        await using (var c = new SqliteConnection($"Data Source={Db}"))
+        {
+            await c.OpenAsync();
+            await using var cmd = c.CreateCommand();
+            cmd.CommandText = "INSERT INTO processed_messages (account_id, message_id, received_at, outcome, attempts, processed_at) VALUES ('ms-personal','strange','2026-12-05T08:00:00.0000000+00:00','FromANewerBuild',0,'2026-12-05T08:00:00.0000000+00:00')";
+            await cmd.ExecuteNonQueryAsync();
+        }
+        var failed = await reader.ReadAsync(Q(new MessageFilter(Status: StatusGroup.Failed)), default);
+        Ids(failed).ShouldBe(["broken", "strange"]);
+        failed.Rows.Single(r => r.MessageId == "strange").Outcome.ShouldBe(MessageOutcome.Error);
+        Ids(await reader.ReadAsync(Q(new MessageFilter(Status: StatusGroup.Shadow)), default)).ShouldBe(["dentist"]);
+    }
+
+    [Theory]
+    [InlineData("   ")]
+    [InlineData("\u202E\u200B")]
+    [InlineData(null)]
+    public void Text_that_is_empty_after_cleaning_is_no_filter_at_all(string? typed) => MessageFilter.CleanText(typed).ShouldBeNull();
+
+    [Fact]
+    public void Cleaning_never_gives_an_empty_string_an_ellipsis_on_its_own_is_just_that_text()
+    {
+        MessageFilter.CleanText("…").ShouldBe("…");
+        MessageFilter.CleanText("……").ShouldBe("……");
+    }
+
+    [Fact]
+    public void Long_filter_text_is_cut_at_a_hundred_characters_without_an_added_ellipsis_or_a_split_emoji()
+    {
+        MessageFilter.CleanText(new string('a', 100)).ShouldBe(new string('a', 100));
+        MessageFilter.CleanText(new string('a', 101)).ShouldBe(new string('a', 100));
+        MessageFilter.CleanText(new string('a', 500)).ShouldBe(new string('a', 100));
+        MessageFilter.CleanText(new string('a', 99) + "😀😀").ShouldBe(new string('a', 99));   // the emoji would be cut in half, so it goes whole
+        MessageFilter.CleanText("  water \r\n co ").ShouldBe("water co");
+        MessageFilter.CleanText("wait…").ShouldBe("wait…");   // an ellipsis the person typed is theirs
+    }
+
+    [Fact]
+    public void Every_outcome_belongs_to_exactly_one_status_group()
+    {
+        var all = Enum.GetValues<StatusGroup>().SelectMany(MessageStatus.Outcomes).ToList();
+        all.Order().ShouldBe(Enum.GetValues<MessageOutcome>().Order());
+    }
+
+    [Fact]
+    public async Task The_account_filter_is_exact_and_the_page_lists_every_account_whatever_the_filter()
+    {
+        var reader = await Filterable();
+        var page = await reader.ReadAsync(Q(new MessageFilter(Account: "gmail")), default);
+        Ids(page).ShouldBe(["broken", "promo"]);
+        page.Accounts.ShouldBe(["gmail", "ms-personal"]);
+        Ids(await reader.ReadAsync(Q(new MessageFilter(Account: "gma")), default)).ShouldBeEmpty();   // not a "contains"
+    }
+
+    [Fact]
+    public async Task Filters_combine_with_each_other_and_with_the_dates_and_the_total_and_paging_follow_the_filtered_set()
+    {
+        var reader = await Filterable();
+        Ids(await reader.ReadAsync(Q(new MessageFilter(Account: "gmail", Status: StatusGroup.Failed)), default)).ShouldBe(["broken"]);
+        Ids(await reader.ReadAsync(Q(new MessageFilter(Account: "ms-personal", Status: StatusGroup.Failed)), default)).ShouldBeEmpty();
+        Ids(await reader.ReadAsync(Q(new MessageFilter(Sender: "co", Subject: "bill")), default)).ShouldBe(["energy"]);
+
+        var day = new DateTimeOffset(2026, 12, 5, 0, 0, 0, TimeSpan.Zero);
+        (await reader.ReadAsync(new MessageLogQuery(day.AddYears(-1), day.AddDays(-1), 0, 50, new MessageFilter(Sender: "example")), default)).Total.ShouldBe(0);
+
+        var first = await reader.ReadAsync(new MessageLogQuery(Wide0, Wide1, 0, 2, new MessageFilter(Sender: "example")), default);
+        var second = await reader.ReadAsync(new MessageLogQuery(Wide0, Wide1, 2, 2, new MessageFilter(Sender: "example")), default);
+        (first.Total, first.Rows.Count, second.Rows.Count).ShouldBe((5, 2, 2));
+        first.Rows.Select(r => r.MessageId).Concat(second.Rows.Select(r => r.MessageId)).Distinct().Count().ShouldBe(4);
+    }
+
+    [Theory]
+    [InlineData("%", "promo")]            // only the message that really has a percent sign
+    [InlineData("_", "promo")]            // only the one that really has an underscore (in the subject, below)
+    [InlineData("100%", "promo")]
+    [InlineData("\\", "")]                // a backslash is just a character
+    [InlineData("'", "")]
+    [InlineData("'; DROP TABLE processed_messages; --", "")]
+    [InlineData("%' OR '1'='1", "")]
+    public async Task What_is_typed_is_plain_text_never_a_pattern_or_sql(string text, string expected)
+    {
+        var reader = await Filterable();
+        var viaSender = await reader.ReadAsync(Q(new MessageFilter(Sender: text)), default);
+        var viaSubject = await reader.ReadAsync(Q(new MessageFilter(Subject: text)), default);
+        // "%" is in a sender and "_" in a subject; each is found only in the field that holds it.
+        var found = Ids(viaSender).Concat(Ids(viaSubject)).Distinct().Order().ToArray();
+        string.Join(",", found).ShouldBe(expected);
+        Ids(await reader.ReadAsync(Q(new MessageFilter()), default)).Length.ShouldBe(5);   // and the table is still there
+    }
+
+    [Fact]
+    public async Task The_filter_cannot_write_anything_the_reader_stays_read_only()
+    {
+        var reader = await Filterable();
+        await reader.ReadAsync(Q(new MessageFilter(Sender: "x'); DELETE FROM processed_messages; --")), default);
+        Ids(await reader.ReadAsync(Q(new MessageFilter()), default)).Length.ShouldBe(5);
+    }
+
     private static string StripComments(string source) =>
         string.Join('\n', source.Split('\n').Where(l => !l.TrimStart().StartsWith("//") && !l.TrimStart().StartsWith("///")));
 }
