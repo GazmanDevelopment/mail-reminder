@@ -19,6 +19,12 @@ date, is not a bill. A renewal, registration or insurance notice that asks for p
 If the email lists several payments or instalments with their own due dates, return one item for each,
 soonest first, up to the limit of 4 items.
 
+All-day events: if the email gives a date, or a range of dates, but no time (a day trip, a camp, a holiday),
+set all_day=true and give the start as the first day at T00:00. A single day has end null. A range ends at
+midnight at the start of the day after the last day: 18 to 20 January 2027 is start 2027-01-18T00:00 and end
+2027-01-21T00:00. Never put a time of day on an all-day event, whatever the email says about arrival or return.
+If the email gives a time, all_day=false.
+
 Rules:
 - Date formats are exact. due_date is YYYY-MM-DD, for example 2027-01-15. start and end are local time as
   YYYY-MM-DDTHH:mm, for example 2027-01-15T10:30. Never add seconds or a time zone.

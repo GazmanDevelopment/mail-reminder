@@ -19,7 +19,7 @@
     <Using Include="MailReminder.Core" />
   </ItemGroup>
   <ItemGroup>
-    <EmbeddedResource Include="Ollama\prompt-v6.txt" LogicalName="prompt-v6.txt" />
-    <EmbeddedResource Include="Ollama\schema-v6.json" LogicalName="schema-v6.json" />
+    <EmbeddedResource Include="Ollama\prompt-v7.txt" LogicalName="prompt-v7.txt" />
+    <EmbeddedResource Include="Ollama\schema-v7.json" LogicalName="schema-v7.json" />
   </ItemGroup>
 </Project>

@@ -103,7 +103,7 @@ public class OllamaExtractorTests
         var h = new FakeHandler().Reply(Good);
         var r = await Extractor(h).ExtractAsync(Input(), default);
         r.Model.ShouldBe("test-model:latest");
-        r.PromptVersion.ShouldBe("v6");
+        r.PromptVersion.ShouldBe("v7");
         r.Timing!.ModelLoad.ShouldBe(TimeSpan.FromSeconds(2.5));
         r.Items.Count.ShouldBe(1);
         var i = r.Items[0];
@@ -391,7 +391,7 @@ public class OllamaExtractorTests
     }
 
     [Fact]
-    public void Prompt_version_is_v6() => OllamaPrompt.Version.ShouldBe("v6");
+    public void Prompt_version_is_v7() => OllamaPrompt.Version.ShouldBe("v7");
 
     [Fact]
     public void System_prompt_spells_out_the_exact_date_formats() =>
@@ -421,6 +421,17 @@ public class OllamaExtractorTests
         p.ShouldContain("\"please bring your partner\"");
         p.ShouldContain("return one item for each,");
         p.ShouldContain("up to the limit of 4 items.");
+    }
+
+    [Fact]
+    public void System_prompt_explains_all_day_events_and_the_midnight_end_of_a_range()
+    {
+        var p = OllamaPrompt.BuildSystemPrompt(new DateOnly(2026, 12, 10), new DateOnly(2026, 12, 9), []);
+        p.ShouldContain("set all_day=true and give the start as the first day at T00:00");
+        p.ShouldContain("start 2027-01-18T00:00 and end");
+        p.ShouldContain("2027-01-21T00:00");
+        p.ShouldContain("Never put a time of day on an all-day event");
+        p.ShouldNotContain("is not an item");   // a broad "deadline is not an item" rule pulled the model off bill due dates
     }
 
     [Fact]

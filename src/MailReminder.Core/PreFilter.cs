@@ -5,21 +5,24 @@ public static class PreFilter
 {
     public const int BodyChars = 2000;
 
-    public static bool Passes(MailItem mail, FiltersOptions filters)
+    public static bool Passes(MailItem mail, FiltersOptions filters) => Explain(mail, filters).Passes;
+
+    /// <summary>The verdict and the rule behind it. The reason names a rule or a configured keyword, never email text.</summary>
+    public static (bool Passes, string Reason) Explain(MailItem mail, FiltersOptions filters)
     {
         // IgnoreSenders wins over everything.
-        if (SenderTrust.IsTrusted(mail.FromAddress, filters.IgnoreSenders)) return false;
-        if (SenderTrust.IsTrusted(mail.FromAddress, filters.BillSenders)) return true;
-        if (SenderTrust.IsTrusted(mail.FromAddress, filters.AppointmentSenders)) return true;
+        if (SenderTrust.IsTrusted(mail.FromAddress, filters.IgnoreSenders)) return (false, "the sender is on IgnoreSenders");
+        if (SenderTrust.IsTrusted(mail.FromAddress, filters.BillSenders)) return (true, "the sender is on BillSenders");
+        if (SenderTrust.IsTrusted(mail.FromAddress, filters.AppointmentSenders)) return (true, "the sender is on AppointmentSenders");
 
         var head = mail.BodyText.Length > BodyChars ? mail.BodyText[..BodyChars] : mail.BodyText;
         foreach (var k in filters.Keywords)
         {
             if (string.IsNullOrWhiteSpace(k)) continue;
-            if (mail.Subject.Contains(k, StringComparison.OrdinalIgnoreCase) || head.Contains(k, StringComparison.OrdinalIgnoreCase))
-                return true;
+            if (mail.Subject.Contains(k, StringComparison.OrdinalIgnoreCase)) return (true, $"keyword '{k}' is in the subject");
+            if (head.Contains(k, StringComparison.OrdinalIgnoreCase)) return (true, $"keyword '{k}' is in the first {BodyChars} characters of the body");
         }
-        return false;
+        return (false, $"no keyword in the subject or the first {BodyChars} body characters, and the sender is not on BillSenders or AppointmentSenders");
     }
 }
 

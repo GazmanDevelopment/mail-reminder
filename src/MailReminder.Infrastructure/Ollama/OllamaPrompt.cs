@@ -5,14 +5,14 @@ using System.Text.RegularExpressions;
 
 namespace MailReminder.Infrastructure.Ollama;
 
-/// <summary>Prompt v6 and the user-message format. Bump <see cref="Version"/> whenever the prompt text or schema changes.</summary>
+/// <summary>Prompt v7 and the user-message format. Bump <see cref="Version"/> whenever the prompt text or schema changes.</summary>
 public static partial class OllamaPrompt
 {
-    public const string Version = "v6";
+    public const string Version = "v7";
 
     private static readonly CultureInfo Au = CultureInfo.GetCultureInfo("en-AU");
-    private static readonly Lazy<string> Template = new(() => ReadResource("prompt-v6.txt"));
-    private static readonly Lazy<string> SchemaJson = new(() => ReadResource("schema-v6.json"));
+    private static readonly Lazy<string> Template = new(() => ReadResource("prompt-v7.txt"));
+    private static readonly Lazy<string> SchemaJson = new(() => ReadResource("schema-v7.json"));
 
     public static string Schema => SchemaJson.Value;
 

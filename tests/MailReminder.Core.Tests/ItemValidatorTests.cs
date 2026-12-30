@@ -167,6 +167,15 @@ public class ItemValidatorTests
     }
 
     [Fact]
+    public void An_all_day_range_written_compactly_is_confirmed_by_its_first_day()
+    {
+        var mail = Mail("Year 6 camp is 18 to 20 January 2027. Students return on the last day.");
+        var o = Run(Appointment(start: "2027-01-18T00:00", end: "2027-01-21T00:00", allDay: true, dateText: "18 to 20 January 2027"), mail);
+        o.Status.ShouldBe(ValidationStatus.Accepted);
+        o.Item!.AllDay.ShouldBeTrue();
+    }
+
+    [Fact]
     public void DateText_that_cannot_be_parsed_goes_to_review()
     {
         var mail = Mail("Pay by the end of next week.");

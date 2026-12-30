@@ -65,6 +65,9 @@ Rules:
 
 - **Quote date and time values.** Unquoted `2027-01-15T10:30` is read by YAML as a timestamp.
 - **`start` / `due_date` are exact.** Date and time must match to the minute.
+- **All-day events** (a date, or a range of dates, with no time) are written with `start` at midnight, for
+  example `"2027-01-23T00:00"`. For a range, `end` is midnight at the start of the day after the last day:
+  18 to 20 January 2027 is `start: "2027-01-18T00:00"` and `end: "2027-01-21T00:00"`.
 - **Optional fields are only compared when present.** Leave out `end`, `amount`, `reference` or
   `location_contains` where the email doesn't make the answer clear.
 - **"Today".** `eval` sets "today" and "received" from the email's `Date:` header, so relative dates

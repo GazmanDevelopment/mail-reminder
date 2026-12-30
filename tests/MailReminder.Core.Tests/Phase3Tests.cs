@@ -46,6 +46,27 @@ public class PreFilterTests
     [Fact] public void Sender_rules_match_the_exact_domain_only() =>
         PreFilter.Passes(M(from: "a@evil-energy.example"), Filters(f => f.BillSenders = ["@energy.example"])).ShouldBeFalse();
 
+    [Theory]
+    [InlineData("Your INVOICE is ready", "x@unknown.example", true, "keyword 'invoice' is in the subject")]
+    [InlineData("Hello", "x@unknown.example", false, "no keyword")]
+    [InlineData("Hello", "a@energy.example", true, "BillSenders")]
+    [InlineData("Your invoice", "a@blocked.example", false, "IgnoreSenders")]
+    public void Explain_gives_the_verdict_and_the_rule_without_quoting_the_email(string subject, string from, bool passes, string reasonContains)
+    {
+        var f = Filters(f => { f.BillSenders = ["@energy.example"]; f.IgnoreSenders = ["@blocked.example"]; });
+        var (verdict, reason) = PreFilter.Explain(M(from: from, subject: subject, body: "secret body text"), f);
+        verdict.ShouldBe(passes);
+        reason.ShouldContain(reasonContains);
+        reason.ShouldNotContain("secret");
+    }
+
+    [Fact]
+    public void Explain_names_a_body_keyword_by_its_configured_name_only()
+    {
+        var (verdict, reason) = PreFilter.Explain(M(body: "Please confirm your appointment tomorrow"), Filters());
+        (verdict, reason).ShouldBe((true, "keyword 'appointment' is in the first 2000 characters of the body"));
+    }
+
     [Fact] public void Keywords_are_case_insensitive_and_blank_entries_ignored() =>
         PreFilter.Passes(M(subject: "APPOINTMENT"), Filters(f => f.Keywords = ["", "  ", "appointment"])).ShouldBeTrue();
 }

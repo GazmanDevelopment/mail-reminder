@@ -11,6 +11,7 @@ public sealed class Options
     public string? Set { get; private set; }
     public string? Account { get; private set; }
     public bool ReportTiming { get; private set; }
+    public bool Explain { get; private set; }
 
     public static Options Parse(string[] args)
     {
@@ -25,6 +26,7 @@ public sealed class Options
                 case "--set": o.Set = Value(); break;
                 case "--account": o.Account = Value(); break;
                 case "--report-timing": o.ReportTiming = true; break;
+                case "--explain": o.Explain = true; break;
                 default:
                     if (args[i].StartsWith("--", StringComparison.Ordinal)) throw new UsageException($"Unknown option '{args[i]}'.");
                     o.Positional.Add(args[i]);

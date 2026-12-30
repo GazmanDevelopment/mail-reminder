@@ -8,9 +8,11 @@ internal static class Cli
         MailReminder CLI
 
         Commands:
-          test-extract <file.eml|file.msg> [--model <tag>] [--config <file>]
+          test-extract <file.eml|file.msg> [--model <tag>] [--config <file>] [--explain]
               Run one email through extraction and validation. Prints the model's items, the validation
               outcome and reasons, resolved invite roles, and at most 200 characters around the date text.
+              --explain adds diagnostics that do not print the email body: text sizes, the pre-filter verdict and
+              rule, the first date found, and the model's reply when it returned nothing. Use it to see why nothing was extracted.
 
           eval <corpusDir> [--model <tag>[,<tag>...]] [--set <name>] [--report-timing] [--config <file>]
               Run every set (folder with an expected.yaml) under corpusDir and print precision, recall,

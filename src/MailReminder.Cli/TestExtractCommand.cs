@@ -31,6 +31,8 @@ public static class TestExtractCommand
             return 0;
         }
 
+        if (opts.Explain) PrintExplanation(mail, sp, today);
+
         var host = sp.GetRequiredService<MailReminder.Core.IModelHost>();
         await host.EnsureModelInstalledAsync(ct);
         var loaded = await host.WarmAsync(ct);
@@ -40,6 +42,12 @@ public static class TestExtractCommand
 
         Console.WriteLine($"Model:   {result.Model}   prompt {result.PromptVersion}   load {loaded.TotalSeconds:0.0}s   extract {result.Timing?.Elapsed.TotalSeconds:0.0}s");
         Console.WriteLine($"Items:   {result.Items.Count}");
+        // Only an empty reply is shown: with items, the fields are printed below, so the raw reply adds nothing.
+        if (opts.Explain && result.Items.Count == 0)
+        {
+            var reply = TextNormaliser.Collapse(result.RawJson);
+            Console.WriteLine($"Model reply: {(reply.Length > 200 ? reply[..200] + "..." : reply)}");
+        }
 
         var validator = sp.GetRequiredService<MailReminder.Core.IItemValidator>();
         var policy = sp.GetRequiredService<MailReminder.Core.IInvitePolicy>();
@@ -57,6 +65,29 @@ public static class TestExtractCommand
             Console.WriteLine($"    source:     \"{Redaction.ExcerptAround(full, item.SourceDateText)}\"");
         }
         return 0;
+    }
+
+    /// <summary>Facts about the email that explain a result. The body is never printed; the only email-derived values are the numbers of the first date the matcher finds.</summary>
+    private static void PrintExplanation(MailItem mail, IServiceProvider sp, DateOnly today)
+    {
+        var filters = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<FiltersOptions>>().Value;
+        var maxChars = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<OllamaOptions>>().Value.MaxInputChars;
+        var (passes, reason) = PreFilter.Explain(mail, filters);
+        var cut = SourceText.Cut(mail, maxChars);
+        var pdfChars = mail.Attachments.Sum(a => a.Text.Length);
+
+        Console.WriteLine("Explain (the email body is not printed; the first date it finds is):");
+        Console.WriteLine($"  subject: {mail.Subject.Length} chars   body: {mail.BodyText.Length} chars   PDF text: {pdfChars} chars   cut at {maxChars}: {(cut.Truncated ? "yes" : "no")}");
+        if (mail.BodyText.Trim().Length == 0) Console.WriteLine("  WARNING: the body is empty after conversion, so the model sees nothing but the subject.");
+        Console.WriteLine($"  pre-filter: {(passes ? "PASS" : "FAIL")} ({reason})");
+
+        var parsed = DateTextMatcher.Parse(mail.Subject + "\n" + mail.BodyText);
+        if (parsed is null) Console.WriteLine("  first date found: none the matcher can read in the subject or body");
+        else
+        {
+            var resolved = DateTextMatcher.Resolve(parsed, today);
+            Console.WriteLine($"  first date found (it may not be the one the model chose): day {parsed.Day}, month {parsed.Month?.ToString() ?? "(none)"}, year {parsed.Year?.ToString() ?? "(none)"}, weekday {parsed.Weekday?.ToString() ?? "(none)"}, time {parsed.Time?.ToString("HH:mm") ?? "(none)"}   -> resolves to {resolved?.ToString("dd/MM/yyyy") ?? "(cannot resolve)"} from the received date");
+        }
     }
 
     private static string Domain(string address)

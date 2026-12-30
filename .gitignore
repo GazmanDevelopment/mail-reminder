@@ -28,3 +28,8 @@ heartbeat
 
 # Local CLI overrides (real Ollama host, trusted senders, aliases)
 appsettings.Local.json
+
+# Real mail files must never be committed. Synthetic injection fixtures are the one exception.
+*.msg
+*.eml
+!tests/fixtures/**/*.eml

@@ -17,6 +17,8 @@ public static class DateTextMatcher
     private static readonly Regex Iso = new(@"(?<!\d)(?<y>\d{4})-(?<m>\d{2})-(?<d>\d{2})(?!\d)", Opts);
     private static readonly Regex Numeric = new(@"(?<![\d/.\-])(?<a>\d{1,2})[/\-.](?<b>\d{1,2})[/\-.](?<y>\d{4}|\d{2})(?!\d)", Opts);
     private static readonly Regex DayMonth = new(@"(?<![\d/])(?<d>\d{1,2})(?:st|nd|rd|th)?\s*(?:of\s+)?" + MonthNames + @"\b\.?(?:,?\s*(?<y>\d{4})(?!\d))?", Opts);
+    // "18 to 20 January 2027", "18-20 Jan", "18th and 19th of March": the range's first day is the date.
+    private static readonly Regex DayRange = new(@"(?<![\d/])(?<d>\d{1,2})(?:st|nd|rd|th)?\s*(?:to|until|through|and|[-\u2013\u2014])\s*\d{1,2}(?:st|nd|rd|th)?\s*(?:of\s+)?" + MonthNames + @"\b\.?(?:,?\s*(?<y>\d{4})(?!\d))?", Opts);
     private static readonly Regex MonthDay = new(@"\b" + MonthNames + @"\b\.?\s+(?<d>\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(?<y>\d{4})(?!\d))?", Opts);
     // A day with an ordinal suffix and no month: "16th", "the 16th", "Wednesday 16th".
     private static readonly Regex OrdinalDay = new(@"(?<![\d/])(?:the\s+)?(?<d>\d{1,2})(?:st|nd|rd|th)\b(?!\s+(?:floor|instal|install|notice|reminder|payment|attempt|time|place|prize))", Opts);
@@ -29,7 +31,7 @@ public static class DateTextMatcher
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
 
-        (int d, int m, int? y)? date = TryIso(text) ?? TryNumeric(text) ?? TryDayMonth(text) ?? TryMonthDay(text);
+        (int d, int m, int? y)? date = TryIso(text) ?? TryNumeric(text) ?? TryDayRange(text) ?? TryDayMonth(text) ?? TryMonthDay(text);
         if (date is not null)
             return new ParsedDateText(date.Value.d, date.Value.m, date.Value.y, ParseWeekday(text), ParseTime(text));
 
@@ -94,6 +96,16 @@ public static class DateTextMatcher
             if (ys.Length == 2) y += 2000;
             var (day, month) = b > 12 && a <= 12 ? (b, a) : (a, b);   // dd/mm unless only mm/dd is possible
             if (IsValid(y, month, day)) return (day, month, y);
+        }
+        return null;
+    }
+
+    private static (int, int, int?)? TryDayRange(string t)
+    {
+        foreach (Match m in DayRange.Matches(t))
+        {
+            var r = FromNamed(m);
+            if (r is not null) return r;
         }
         return null;
     }

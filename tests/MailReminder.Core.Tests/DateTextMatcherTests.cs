@@ -45,6 +45,21 @@ public class DateTextMatcherTests
     }
 
     [Theory]
+    [InlineData("18 to 20 January 2027", 18, 1, 2027)]
+    [InlineData("18-20 January 2027", 18, 1, 2027)]
+    [InlineData("18\u201320 Jan 2027", 18, 1, 2027)]
+    [InlineData("18th to 20th of January, 2027", 18, 1, 2027)]
+    [InlineData("Camp is 5 until 7 March", 5, 3, null)]
+    [InlineData("Monday 18 January 2027 to Wednesday 20 January 2027", 18, 1, 2027)]   // full dates on both sides: the first wins
+    public void A_compact_range_takes_its_first_day_as_the_date(string text, int day, int month, int? year)
+    {
+        var p = DateTextMatcher.Parse(text).ShouldNotBeNull();
+        (p.Day, p.Month, p.Year).ShouldBe((day, (int?)month, year));
+    }
+
+    [Fact] public void Numeric_dates_are_not_mistaken_for_ranges() => DateTextMatcher.Parse("15-01-2027")!.Day.ShouldBe(15);
+
+    [Theory]
     [InlineData("Wednesday 16th", 16, DayOfWeek.Wednesday)]
     [InlineData("Wed 16th 5pm", 16, DayOfWeek.Wednesday)]
     [InlineData("Wednesday, the 16th", 16, DayOfWeek.Wednesday)]
