@@ -36,39 +36,63 @@ public static class Pages
 {
     private static string Enc(string? s) => WebUtility.HtmlEncode(s ?? "");
 
+    // Palette and type follow the look of a local pub's website: deep green and cream, with PT Sans where it is installed.
+    // Nothing is fetched from outside (no web font, no image): the page's security policy allows only its own nonce-marked style block.
     private const string Css = """
-        body{font:15px/1.4 system-ui,sans-serif;margin:0;background:#f5f6f8;color:#1b1f24}
-        main{max-width:1200px;margin:0 auto;padding:16px}
-        h1{font-size:20px;margin:0}
-        header{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
-        form.inline{display:inline}
-        .bar{background:#fff;border:1px solid #d8dce1;border-radius:6px;padding:10px 12px;margin-bottom:12px}
-        label{margin-right:8px}
-        input,button{font:inherit;padding:5px 8px}
-        table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #d8dce1}
-        th,td{text-align:left;padding:7px 9px;border-bottom:1px solid #e6e9ed;vertical-align:top}
-        th{background:#eef0f3;font-size:13px}
-        .badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;white-space:nowrap}
-        .EventCreated{background:#d9f2df;color:#14532d}.NothingToDo{background:#e6e9ed;color:#374151}
-        .NeedsYou{background:#fdecc8;color:#7a4b00}.Failed{background:#fbd5d5;color:#7f1d1d}.Shadow{background:#d8e7fb;color:#1e3a8a}
-        .yes{color:#14532d;font-weight:600}.no{color:#7a4b00}.check{color:#374151}
-        .muted{color:#6b7280;font-size:13px}.err{color:#7f1d1d;margin:8px 0}
-        .login{max-width:340px;margin:12vh auto}
+        :root{--green:#0d5302;--green-dark:#093d01;--cream:#ffecb3;--paper:#fbf7ec;--line:#e4dcc4;--ink:#222b1f;--muted:#4f6b78}
+        *{box-sizing:border-box}
+        body{font:16px/1.45 "PT Sans",system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;background:var(--paper);color:var(--ink)}
+        .top{background:var(--green);color:var(--cream)}
+        .top .in{max-width:1200px;margin:0 auto;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;gap:12px}
+        .top::after{content:"";display:block;height:6px;background:repeating-linear-gradient(90deg,var(--cream) 0 12px,var(--green-dark) 12px 20px)}
+        .brand{font-size:20px;font-weight:700;letter-spacing:.12em;text-transform:uppercase}
+        .brand small{display:block;font-size:12px;font-weight:400;letter-spacing:.08em;opacity:.85}
+        main{max-width:1200px;margin:0 auto;padding:20px 16px 40px}
+        h1{font-size:22px;margin:0 0 14px;letter-spacing:.08em;text-transform:uppercase;color:var(--green)}
+        form.inline{display:inline;margin:0}
+        .bar{background:#fff;border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:14px;box-shadow:0 1px 2px rgba(13,83,2,.06)}
+        label{margin-right:8px;font-weight:700;font-size:14px}
+        input{font:inherit;padding:6px 9px;border:1px solid #c9bf9f;border-radius:5px;background:#fff;color:var(--ink)}
+        input:focus,button:focus,a:focus{outline:3px solid var(--green);outline-offset:2px}
+        .top button:focus{outline-color:var(--cream)}
+        button{font:inherit;font-weight:700;letter-spacing:.06em;text-transform:uppercase;font-size:13px;padding:8px 16px;border:2px solid var(--green);border-radius:5px;background:var(--green);color:var(--cream);cursor:pointer}
+        button:hover{background:var(--green-dark);border-color:var(--green-dark)}
+        .top button{background:transparent;border-color:var(--cream);color:var(--cream)}
+        .top button:hover{background:var(--cream);color:var(--green)}
+        .wrap{overflow-x:auto;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 1px 2px rgba(13,83,2,.06)}
+        table{width:100%;border-collapse:separate;border-spacing:0}
+        th,td{text-align:left;padding:9px 11px;border-bottom:1px solid #efe9d6;vertical-align:top}
+        th{background:var(--cream);color:var(--green-dark);font-size:12px;letter-spacing:.08em;text-transform:uppercase}
+        tbody tr:nth-child(even){background:#fdfaf1}
+        tbody tr:hover{background:#fff6d9}
+        tbody tr:last-child td{border-bottom:0}
+        td:nth-child(1),td:nth-child(2),td:last-child{white-space:nowrap}
+        a{color:var(--green);font-weight:700;text-underline-offset:2px;white-space:nowrap}
+        a:hover{color:var(--green-dark)}
+        .badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap}
+        .EventCreated{background:#dcefd3;color:#0d5302}.NothingToDo{background:#ece8da;color:#4a4a3c}
+        .NeedsYou{background:var(--cream);color:#6b4a00}.Failed{background:#f8d9d3;color:#7f1d1d}.Shadow{background:#dce7ec;color:#2f4a57}
+        .yes{color:var(--green);font-weight:700}.no{color:#7a4b00;font-weight:700}.check{color:var(--muted);font-weight:700}
+        .muted{color:var(--muted);font-size:14px}.err{color:#7f1d1d;font-weight:700;margin:8px 0}
+        .login{max-width:360px;margin:10vh auto 0;padding:22px}
+        .login h1{margin-bottom:10px}
+        .login input{width:100%}
         @media(max-width:700px){th:nth-child(2),td:nth-child(2),th:nth-child(3),td:nth-child(3){display:none}}
         """;
 
-    private static string Shell(string title, string nonce, string body) =>
+    private static string Shell(string title, string nonce, string body, string nav = "") =>
         $"""
         <!doctype html>
         <html lang="en-AU"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-        <meta name="robots" content="noindex"><title>{Enc(title)}</title><style nonce="{Enc(nonce)}">{Css}</style></head>
-        <body><main>{body}</main></body></html>
+        <meta name="robots" content="noindex"><meta name="color-scheme" content="light"><title>{Enc(title)}</title><style nonce="{Enc(nonce)}">{Css}</style></head>
+        <body><div class="top"><div class="in"><span class="brand">Mail reminder<small>Processed mail log</small></span>{nav}</div></div>
+        <main>{body}</main></body></html>
         """;
 
     public static string Login(string nonce, string? error) =>
         Shell("Mail reminder", nonce,
             $"""
-            <div class="bar login"><h1>Mail reminder</h1>
+            <div class="bar login"><h1>Sign in</h1>
             <form method="post" action="/login">
             <p><label for="p">Passphrase</label><br><input id="p" name="passphrase" type="password" autocomplete="current-password" autofocus required maxlength="{PassphraseCheck.MaxInputLength}"></p>
             {(error is null ? "" : $"<p class=\"err\">{Enc(error)}</p>")}
@@ -78,7 +102,7 @@ public static class Pages
     public static string Messages(MessagesView v, string nonce)
     {
         var sb = new StringBuilder();
-        sb.Append("<header><h1>Processed mail</h1><form class=\"inline\" method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form></header>");
+        sb.Append("<h1>Processed mail</h1>");
         sb.Append($"<form class=\"bar\" method=\"get\" action=\"/\"><label for=\"from\">From</label><input id=\"from\" name=\"from\" type=\"date\" value=\"{Iso(v.From)}\">");
         sb.Append($"<label for=\"to\">To</label><input id=\"to\" name=\"to\" type=\"date\" value=\"{Iso(v.To)}\"> <button type=\"submit\">Show</button></form>");
         sb.Append($"<p class=\"muted\">{v.Total.ToString(CultureInfo.InvariantCulture)} email{(v.Total == 1 ? "" : "s")} received {Fmt(v.From)} to {Fmt(v.To)}. ")
@@ -87,12 +111,13 @@ public static class Pages
         if (v.Rows.Count == 0) sb.Append("<p>Nothing in this range.</p>");
         else
         {
-            sb.Append("<table><thead><tr><th>Received</th><th>Account</th><th>Sender</th><th>Status</th><th>What it found</th><th>Archive?</th><th></th></tr></thead><tbody>");
+            sb.Append("<div class=\"wrap\"><table><thead><tr><th>Received</th><th>Account</th><th>Sender</th><th>Status</th><th>What it found</th><th>Archive?</th><th></th></tr></thead><tbody>");
             foreach (var row in v.Rows) AppendRow(sb, row, v);
-            sb.Append("</tbody></table>");
+            sb.Append("</tbody></table></div>");
             AppendPager(sb, v);
         }
-        return Shell("Processed mail", nonce, sb.ToString());
+        return Shell("Processed mail", nonce, sb.ToString(),
+            "<form class=\"inline\" method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>");
     }
 
     private static void AppendRow(StringBuilder sb, MessageLogRow row, MessagesView v)
