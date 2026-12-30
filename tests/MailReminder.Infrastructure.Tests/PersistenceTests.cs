@@ -207,6 +207,76 @@ public class SqliteStateStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task The_invited_roles_are_stored_apart_from_the_resolved_roles()
+    {
+        var s = await Store();
+        var withInvite = new MessageCommit(new ProcessedMessage("acct", "m1", MessageOutcome.Written, 0, null), DateTimeOffset.UtcNow,
+            [new ItemCommit(new ExtractionRecord(0, "m", "v7", "{}", "x", ValidationStatus.Accepted, []),
+                new ReminderCommit("k1", ReminderStatus.Created, [InviteRole.Spouse, InviteRole.Work], "AAMk-1", [InviteRole.Work]))]);
+        await s.CommitMessageAsync(withInvite, default);
+        await s.CommitMessageAsync(Commit("m2", "k2"), default);   // a shadow row: nothing invited
+
+        using var c = new SqliteConnection($"Data Source={Db}");
+        c.Open();
+        string?[] Row(string key)
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "SELECT attendees, invited FROM reminders WHERE dedupe_key = $k";
+            cmd.Parameters.AddWithValue("$k", key);
+            using var r = cmd.ExecuteReader();
+            r.Read();
+            return [r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1)];
+        }
+        Row("k1").ShouldBe(["[\"spouse\",\"work\"]", "[\"work\"]"]);
+        Row("k2")[1].ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task A_shadow_row_upgraded_to_a_real_event_also_records_who_was_invited()
+    {
+        var s = await Store();
+        await s.CommitMessageAsync(Commit("m1", "k1"), default);
+        await s.CommitMessageAsync(new MessageCommit(new ProcessedMessage("acct", "m1", MessageOutcome.Written, 0, null), DateTimeOffset.UtcNow,
+            [new ItemCommit(new ExtractionRecord(0, "m", "v7", "{}", "x", ValidationStatus.Accepted, []),
+                new ReminderCommit("k1", ReminderStatus.Created, [InviteRole.Work], "AAMk-1", [InviteRole.Work]))]), default);
+
+        using var c = new SqliteConnection($"Data Source={Db}");
+        c.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT invited FROM reminders WHERE dedupe_key = 'k1'";
+        cmd.ExecuteScalar().ShouldBe("[\"work\"]");
+    }
+
+    [Fact]
+    public async Task A_version_1_database_is_upgraded_in_place_and_keeps_its_data()
+    {
+        // Build a database exactly as the first release did, with a row in it, then let the current code open it.
+        using (var c = new SqliteConnection($"Data Source={Db}"))
+        {
+            Directory.CreateDirectory(_dir.File("data"));
+            c.Open();
+            foreach (var sql in new[] { SqliteStateStore.Migrations[0], "PRAGMA user_version = 1;",
+                "INSERT INTO extractions (id, account_id, message_id, item_index, model, prompt_version, raw_json, validation, created_at) VALUES (1,'a','m',0,'x','v','{}','Accepted','2026-12-01');",
+                "INSERT INTO reminders (dedupe_key, extraction_id, status, attendees, created_at, updated_at) VALUES ('old',1,'Created','[]','2026-12-01','2026-12-01');" })
+            {
+                using var cmd = c.CreateCommand();
+                cmd.CommandText = sql;
+                cmd.ExecuteNonQuery();
+            }
+        }
+        SqliteConnection.ClearAllPools();
+
+        var s = await Store();   // migrates
+        (await s.GetReminderAsync("old", default))!.Status.ShouldBe(ReminderStatus.Created);   // the old row survived
+        using var check = new SqliteConnection($"Data Source={Db}");
+        check.Open();
+        using var v = check.CreateCommand();
+        v.CommandText = "PRAGMA user_version";
+        Convert.ToInt32(v.ExecuteScalar()).ShouldBe(SqliteStateStore.Migrations.Length);
+        SqliteStateStore.Migrations.Length.ShouldBeGreaterThanOrEqualTo(2);
+    }
+
+    [Fact]
     public async Task Extraction_ids_are_never_reused_so_old_reminders_cannot_point_at_a_new_message()
     {
         var s = await Store();

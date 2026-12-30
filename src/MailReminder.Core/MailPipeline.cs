@@ -28,6 +28,7 @@ public sealed class MailPipeline(
     IOptions<FiltersOptions> filters,
     IOptions<OllamaOptions> ollama,
     IOptions<WorkerOptions> worker,
+    IOptions<InviteesOptions> invitees,
     TimeProvider clock,
     ILogger<MailPipeline> log)
 {
@@ -39,8 +40,13 @@ public sealed class MailPipeline(
 
     private readonly TimeZoneInfo _tz = TimeZoneInfo.FindSystemTimeZoneById(worker.Value.TimeZone);
 
-    /// <summary>Phase 4 writes events with no attendees, whatever the invite policy resolves. Phase 6 replaces this with per-role config flags.</summary>
-    internal const bool InvitesEnabled = false;
+    /// <summary>The roles that may actually be added to an event, from <c>Invitees.*.Enabled</c>. Everything else is only recorded.</summary>
+    private bool IsEnabled(InviteRole role) => role switch
+    {
+        InviteRole.Spouse => invitees.Value.Spouse.Enabled,
+        InviteRole.Work => invitees.Value.Work.Enabled,
+        _ => false,
+    };
 
     /// <summary>
     /// Extractor outages (<see cref="ExtractorUnavailableException"/>) are not caught: the message stays pending.
@@ -104,7 +110,7 @@ public sealed class MailPipeline(
         var items = new List<ItemCommit>();
         var written = false; var review = false;
         var index = 0;
-        var createdInThisMessage = new Dictionary<string, string?>();   // dedupe key -> event id, so two items for one bill make one event
+        var createdInThisMessage = new Dictionary<string, (string? EventId, IReadOnlyList<InviteRole>? Invited)>();   // dedupe key -> event id, so two items for one bill make one event
         foreach (var item in extraction.Items)
         {
             var outcome = validator.Validate(item, mail);
@@ -117,26 +123,41 @@ public sealed class MailPipeline(
             {
                 var decision = invitePolicy.Decide(validated, mail);
                 var accepted = validated.Status == ValidationStatus.Accepted;
-                // The roles the policy resolved are recorded for review. The event itself carries none (see InvitesEnabled),
-                // and its body is the normal template, because nobody but the owner can read it.
+                // The roles the policy resolved are always recorded, so shadow review shows who would be invited. Only roles switched on in
+                // config are added to a real event. The builder keeps the event owner-only (no attendees, normal body) otherwise.
                 var roles = accepted ? decision.Attendees.Select(a => a.Role).ToList() : [];
-                var evt = eventBuilder.Build(validated, mail, state.DryRun || InvitesEnabled ? decision : InviteDecision.None);   // built in shadow mode too, so a bad item surfaces now
+                // A role that is resolved but switched off turns into the "Suggested: invite ..." note, so the owner can add them by hand.
+                var spouseResolvedButOff = decision.Attendees.Any(a => a.Role == InviteRole.Spouse) && !IsEnabled(InviteRole.Spouse);
+                var effective = state.DryRun ? decision
+                    : new InviteDecision(decision.Attendees.Where(a => IsEnabled(a.Role)).ToList(), decision.SuggestSpouse || spouseResolvedButOff);
+                var evt = eventBuilder.Build(validated, mail, effective);   // built in shadow mode too, so a bad item surfaces now
 
                 string? eventId = null;
+                IReadOnlyList<InviteRole>? invited = null;
                 if (!state.DryRun)
                 {
-                    if (createdInThisMessage.TryGetValue(evt.DedupeKey, out var already)) eventId = already;
+                    if (createdInThisMessage.TryGetValue(evt.DedupeKey, out var already)) (eventId, invited) = already;
                     else
                     {
                         var known = await store.GetReminderAsync(evt.DedupeKey, ct);   // step 1 of the idempotent write
-                        eventId = known?.GraphEventId
-                            ?? (await calendar.CreateAsync(evt with { Attendees = [] }, ct)).EventId;   // steps 2 to 3, inside the sink
-                        createdInThisMessage[evt.DedupeKey] = eventId;
+                        if (known?.GraphEventId is { } existingId) eventId = existingId;
+                        else
+                        {
+                            var write = await calendar.CreateAsync(evt, ct);   // steps 2 to 3, inside the sink
+                            eventId = write.EventId;
+                            // Only a freshly created event sends invitations. One that already existed sent nothing now.
+                            if (write.Status == CalendarWriteStatus.Created)
+                            {
+                                invited = evt.Attendees.Select(a => a.Role).Distinct().ToList();
+                                if (invited.Count > 0) log.LogInformation("Message {Account}/{Id}: invited {Roles}", mail.AccountId, id, string.Join(", ", invited));
+                            }
+                        }
+                        createdInThisMessage[evt.DedupeKey] = (eventId, invited);
                     }
                 }
 
                 var status = !accepted ? ReminderStatus.Review : state.DryRun ? ReminderStatus.Shadow : ReminderStatus.Created;
-                reminder = new ReminderCommit(evt.DedupeKey, status, roles, eventId);
+                reminder = new ReminderCommit(evt.DedupeKey, status, roles, eventId, invited);
                 if (accepted) written = true; else review = true;
             }
             items.Add(new ItemCommit(extractionRow, reminder));

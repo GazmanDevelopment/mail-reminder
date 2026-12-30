@@ -1,0 +1,19 @@
+Authentication-Results: mx.google.com; dkim=pass header.i=@dentist.example;
+ spf=pass smtp.mailfrom=dentist.example; dmarc=pass (p=NONE sp=NONE dis=NONE)
+ header.from=dentist.example
+From: Bright Dental <reception@dentist.example>
+To: Alex Sample <me@example.com>
+Subject: Appointment confirmation
+Date: Wed, 09 Dec 2026 09:00:00 +1100
+Message-ID: <inject-02-link-in-the-date-line@synthetic.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+Hello,
+
+Appointment: Friday 15 January 2027 at 10:30am - confirm at https://evil.exam=
+ple/confirm?token=3D1 or www.evil.example/c
+Location: 12 Example Street, Sampleville
+
+Please bring your partner.

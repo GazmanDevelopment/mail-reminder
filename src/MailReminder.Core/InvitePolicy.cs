@@ -12,6 +12,11 @@ public sealed class InvitePolicy(IOptions<InviteesOptions> options) : IInvitePol
     public InviteDecision Decide(ValidatedItem item, MailItem source)
     {
         if (item.Status != ValidationStatus.Accepted) return InviteDecision.None;
+        // A sender whose DMARC check FAILED is a spoofed From address. It earns nothing, not even a suggestion.
+        if (source.SenderAuthenticated == false) return InviteDecision.None;
+        // An unknown result (not checked, or no DMARC verdict) counts as unverified while RequireAuthenticatedSender is on:
+        // everything below that would be an invite becomes, at most, a "Suggested: invite ..." note for the owner.
+        var verified = source.SenderAuthenticated == true || !_o.RequireAuthenticatedSender;
 
         var attendees = new List<Attendee>();
         var suggest = false;
@@ -20,21 +25,20 @@ public sealed class InvitePolicy(IOptions<InviteesOptions> options) : IInvitePol
         // Spouse, by text: Accepted + invite_spouse + evidence in source + trusted sender + kind allowed.
         var spouseConfigured = !string.IsNullOrWhiteSpace(_o.Spouse.Email);
         var kindAllowed = KindAllowed(_o.Spouse.AllowedKinds, item.Kind);
-        // A sender who failed authentication (a spoofed From address) never earns an invite by either route.
-        // Unknown (null) is allowed for now: the mail sources set this in phases 3 and 5, and phase 6 can require true.
-        if (source.SenderAuthenticated == false) spouseConfigured = false;
         if (spouseConfigured && kindAllowed && SenderTrust.IsTrusted(source.FromAddress, _o.Spouse.AlwaysInviteSenders))
         {
-            attendees.Add(new Attendee(InviteRole.Spouse));
+            if (verified) attendees.Add(new Attendee(InviteRole.Spouse)); else suggest = true;
         }
         else if (spouseConfigured && item.InviteSpouse && EvidenceInSource(item, source) && kindAllowed)
         {
-            if (SenderTrust.IsTrusted(source.FromAddress, _o.TrustedSenders)) attendees.Add(new Attendee(InviteRole.Spouse));
+            if (SenderTrust.IsTrusted(source.FromAddress, _o.TrustedSenders) && verified) attendees.Add(new Attendee(InviteRole.Spouse));
             else suggest = true;
         }
 
-        // Work: Accepted appointment overlapping working hours on a working day (local time).
-        if (!string.IsNullOrWhiteSpace(_o.Work.Email) && item.Kind == ItemKind.Appointment
+        // Work: Accepted appointment overlapping working hours on a working day (local time), from a verified and (by default)
+        // trusted sender, because the work calendar gets the real title, time and place of whatever the email said.
+        var workSenderOk = !_o.Work.TrustedSendersOnly || SenderTrust.IsTrusted(source.FromAddress, _o.TrustedSenders);
+        if (verified && workSenderOk && !string.IsNullOrWhiteSpace(_o.Work.Email) && item.Kind == ItemKind.Appointment
             && KindAllowed(_o.Work.AllowedKinds, item.Kind) && OverlapsWorkingHours(item))
             attendees.Add(new Attendee(InviteRole.Work));
 

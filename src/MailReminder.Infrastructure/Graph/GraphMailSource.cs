@@ -32,9 +32,12 @@ public sealed class GraphMailSource : IMailSource, IReplayableSource
         "clutter", "conflicts", "conversationhistory", "scheduled", "searchfolders", "syncissues", "localfailures", "serverfailures",
     };
 
+    private readonly string? _trustedAuthservId;
+
     public GraphMailSource(string accountId, IReadOnlyList<string> folders, int backfillDays, GraphClient graph, IStateStore store,
-        TimeProvider clock, ILogger<GraphMailSource> log)
+        TimeProvider clock, ILogger<GraphMailSource> log, string? trustedAuthservId = null)
     {
+        _trustedAuthservId = string.IsNullOrWhiteSpace(trustedAuthservId) ? null : trustedAuthservId.Trim();
         AccountId = accountId;
         _folders = folders.Count > 0 ? folders : ["Inbox"];
         _backfillDays = backfillDays;
@@ -258,7 +261,7 @@ public sealed class GraphMailSource : IMailSource, IReplayableSource
             var values = headers.EnumerateArray()
                 .Where(h => string.Equals(Str(h, "name"), "Authentication-Results", StringComparison.OrdinalIgnoreCase))
                 .Select(h => Str(h, "value") ?? "").ToList();
-            return AuthenticationResults.FromTopmost(values);   // headers arrive in message order, newest first
+            return AuthenticationResults.FromTopmost(values, _trustedAuthservId);   // headers arrive in message order, newest first
         }
         catch (GraphException)
         {

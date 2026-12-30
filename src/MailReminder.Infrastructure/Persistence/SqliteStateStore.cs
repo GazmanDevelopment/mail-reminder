@@ -57,6 +57,8 @@ public sealed class SqliteStateStore : IStateStore
         CREATE INDEX ix_extractions_created ON extractions (created_at);
         CREATE INDEX ix_processed_at ON processed_messages (processed_at);
         """,
+        // 2: who was actually invited, as opposed to who the policy resolved (the attendees column).
+        "ALTER TABLE reminders ADD COLUMN invited TEXT;",
     ];
 
     private readonly string _connectionString;
@@ -155,6 +157,7 @@ public sealed class SqliteStateStore : IStateStore
             if (item.Reminder is { } r)
             {
                 var attendees = JsonSerializer.Serialize(r.Attendees.Select(a => a.ToString().ToLowerInvariant()));
+                var invited = r.Invited is null ? null : JsonSerializer.Serialize(r.Invited.Select(a => a.ToString().ToLowerInvariant()));
                 string? existingEventId = null; var exists = false;
                 await using (var look = Cmd(conn, "SELECT graph_event_id FROM reminders WHERE dedupe_key = $k", tx, ("$k", r.DedupeKey)))
                 await using (var rd = await look.ExecuteReaderAsync(ct))
@@ -164,10 +167,10 @@ public sealed class SqliteStateStore : IStateStore
                 {
                     await using var ins = Cmd(conn,
                         """
-                        INSERT INTO reminders (dedupe_key, extraction_id, graph_event_id, status, attendees, created_at, updated_at)
-                        VALUES ($k, $e, $g, $s, $att, $t, $t)
+                        INSERT INTO reminders (dedupe_key, extraction_id, graph_event_id, status, attendees, invited, created_at, updated_at)
+                        VALUES ($k, $e, $g, $s, $att, $inv, $t, $t)
                         """, tx,
-                        ("$k", r.DedupeKey), ("$e", extractionId), ("$g", r.GraphEventId), ("$s", r.Status.ToString()), ("$att", attendees), ("$t", now));
+                        ("$k", r.DedupeKey), ("$e", extractionId), ("$g", r.GraphEventId), ("$s", r.Status.ToString()), ("$att", attendees), ("$inv", invited), ("$t", now));
                     await ins.ExecuteNonQueryAsync(ct);
                     added++;
                 }
@@ -176,10 +179,10 @@ public sealed class SqliteStateStore : IStateStore
                     // A shadow row becomes a real reminder once its event exists. A written row is never downgraded.
                     await using var up = Cmd(conn,
                         """
-                        UPDATE reminders SET graph_event_id = $g, status = $s, attendees = $att, extraction_id = $e, updated_at = $t
+                        UPDATE reminders SET graph_event_id = $g, status = $s, attendees = $att, invited = $inv, extraction_id = $e, updated_at = $t
                         WHERE dedupe_key = $k AND graph_event_id IS NULL
                         """, tx,
-                        ("$k", r.DedupeKey), ("$e", extractionId), ("$g", r.GraphEventId), ("$s", r.Status.ToString()), ("$att", attendees), ("$t", now));
+                        ("$k", r.DedupeKey), ("$e", extractionId), ("$g", r.GraphEventId), ("$s", r.Status.ToString()), ("$att", attendees), ("$inv", invited), ("$t", now));
                     await up.ExecuteNonQueryAsync(ct);
                     added++;
                 }

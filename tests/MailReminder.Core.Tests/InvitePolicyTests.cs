@@ -77,7 +77,7 @@ public class InvitePolicyTests
 
     [Fact]
     public void Spouse_is_never_invited_without_a_configured_address() =>
-        Policy(("Invitees:Spouse:Email", "")).Resolve(Spouse(), From("reception@dentist.example")).ShouldBeEmpty();
+        Policy(("Invitees:Spouse:Email", ""), ("Invitees:Spouse:Enabled", "false")).Resolve(Spouse(), From("reception@dentist.example")).ShouldBeEmpty();
 
     // ---- trusted sender: address only ----
     [Theory]
@@ -164,7 +164,7 @@ public class InvitePolicyTests
 
     [Fact]
     public void Always_invite_needs_a_configured_spouse_address() =>
-        Policy(("Invitees:Spouse:Email", ""), ("Invitees:Spouse:AlwaysInviteSenders:0", "@card.example"))
+        Policy(("Invitees:Spouse:Email", ""), ("Invitees:Spouse:Enabled", "false"), ("Invitees:Spouse:AlwaysInviteSenders:0", "@card.example"))
             .Resolve(ValidBill(), From("x@card.example")).ShouldBeEmpty();
 
     [Fact]
@@ -190,23 +190,95 @@ public class InvitePolicyTests
         d.SuggestSpouse.ShouldBeFalse();
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(null)]
-    public void Authenticated_or_unchecked_senders_are_treated_normally(bool? authenticated)
+    // ---- the sender must be verified (phase 6) ----
+
+    [Fact]
+    public void A_sender_whose_dmarc_passed_is_invited_as_normal()
     {
-        var mail = From("billing@card.example") with { SenderAuthenticated = authenticated };
+        var mail = From("billing@card.example") with { SenderAuthenticated = true };
         Roles(Always("@card.example").Resolve(ValidBill(), mail)).ShouldBe([InviteRole.Spouse]);
+    }
+
+    [Fact]
+    public void An_unverified_sender_gets_a_suggestion_not_an_invite_on_the_always_invite_route()
+    {
+        var mail = From("billing@card.example") with { SenderAuthenticated = null };
+        var d = Always("@card.example").Decide(ValidBill(), mail);
+        d.Attendees.ShouldBeEmpty();
+        d.SuggestSpouse.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void An_unverified_sender_gets_a_suggestion_not_an_invite_on_the_text_route_even_if_trusted()
+    {
+        var d = Policy().Decide(Spouse(), From("reception@dentist.example") with { SenderAuthenticated = null });
+        d.Attendees.ShouldBeEmpty();
+        d.SuggestSpouse.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void A_stranger_cannot_put_an_event_on_the_work_calendar_even_with_a_valid_dmarc()
+    {
+        // An attacker's own domain passes its own DMARC, so verification alone is not enough for the work calendar.
+        var stranger = From("anyone@attacker.example") with { SenderAuthenticated = true };
+        Policy().Resolve(ValidAppt(Friday), stranger).ShouldBeEmpty();
+        Roles(Policy().Resolve(ValidAppt(Friday), From("x@dentist.example"))).ShouldBe([InviteRole.Work]);   // a trusted sender still works
+    }
+
+    [Fact]
+    public void Work_trust_can_be_relaxed_in_configuration_but_verification_still_applies()
+    {
+        var relaxed = Policy(("Invitees:Work:TrustedSendersOnly", "false"));
+        var stranger = From("anyone@attacker.example") with { SenderAuthenticated = true };
+        Roles(relaxed.Resolve(ValidAppt(Friday), stranger)).ShouldBe([InviteRole.Work]);
+        relaxed.Resolve(ValidAppt(Friday), stranger with { SenderAuthenticated = null }).ShouldBeEmpty();
+        relaxed.Resolve(ValidAppt(Friday), stranger with { SenderAuthenticated = false }).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void Work_senders_are_matched_by_address_never_by_display_name_or_a_lookalike_domain()
+    {
+        Policy().Resolve(ValidAppt(Friday), From("attacker@evil.example", "reception@dentist.example")).ShouldBeEmpty();
+        Policy().Resolve(ValidAppt(Friday), From("reception@dentist.example.evil.com")).ShouldBeEmpty();
+        Policy().Resolve(ValidAppt(Friday), From("reception@evildentist.example")).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void An_unverified_sender_never_invites_work()
+    {
+        var d = Policy().Decide(ValidAppt(Friday), From("x@dentist.example") with { SenderAuthenticated = null });
+        d.Attendees.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void A_failed_sender_gets_nothing_at_all_not_even_a_suggestion()
+    {
+        var failed = From("reception@dentist.example") with { SenderAuthenticated = false };
+        var spouse = Policy().Decide(Spouse(), failed);
+        (spouse.Attendees.Count, spouse.SuggestSpouse).ShouldBe((0, false));
+        var work = Policy().Decide(ValidAppt(Friday), failed);
+        (work.Attendees.Count, work.SuggestSpouse).ShouldBe((0, false));
+        var always = Always("@card.example").Decide(ValidBill(), From("billing@card.example") with { SenderAuthenticated = false });
+        (always.Attendees.Count, always.SuggestSpouse).ShouldBe((0, false));
+    }
+
+    [Fact]
+    public void Turning_the_requirement_off_lets_unknown_results_through_but_never_a_failure()
+    {
+        var lax = ("Invitees:RequireAuthenticatedSender", "false");
+        var unknown = From("reception@dentist.example") with { SenderAuthenticated = null };
+        Roles(Policy(lax).Resolve(Spouse(), unknown)).ShouldBe([InviteRole.Spouse]);
+        Policy(lax).Resolve(Spouse(), unknown with { SenderAuthenticated = false }).ShouldBeEmpty();
     }
 
     // ---- work ----
     [Fact]
     public void Work_is_invited_to_an_appointment_in_working_hours() =>
-        Roles(Policy().Resolve(ValidAppt(Friday), From("x@unknown.example"))).ShouldBe([InviteRole.Work]);
+        Roles(Policy().Resolve(ValidAppt(Friday), From("x@dentist.example"))).ShouldBe([InviteRole.Work]);
 
     [Fact]
     public void Work_is_never_invited_to_a_bill() =>
-        Policy().Resolve(ValidBill(due: new DateOnly(2027, 1, 15)), From("x@unknown.example")).ShouldBeEmpty();
+        Policy().Resolve(ValidBill(due: new DateOnly(2027, 1, 15)), From("x@dentist.example")).ShouldBeEmpty();
 
     [Fact]
     public void Work_is_never_invited_to_a_bill_even_with_spouse_evidence()
@@ -215,7 +287,7 @@ public class InvitePolicyTests
         Roles(Policy().Resolve(bill, From("reception@dentist.example"))).ShouldNotContain(InviteRole.Work);
     }
 
-    [Fact] public void Work_is_not_invited_on_a_weekend() => Policy().Resolve(ValidAppt(Saturday), From("x@unknown.example")).ShouldBeEmpty();
+    [Fact] public void Work_is_not_invited_on_a_weekend() => Policy().Resolve(ValidAppt(Saturday), From("x@dentist.example")).ShouldBeEmpty();
 
     [Theory]
     [InlineData("2027-01-15T06:00", "2027-01-15T07:30", false)]   // wholly before
@@ -232,28 +304,28 @@ public class InvitePolicyTests
     public void Work_invite_follows_working_hours(string start, string? end, bool expected)
     {
         var item = ValidAppt(DateTime.Parse(start), end is null ? null : DateTime.Parse(end));
-        Policy().Resolve(item, From("x@unknown.example")).Any(a => a.Role == InviteRole.Work).ShouldBe(expected);
+        Policy().Resolve(item, From("x@dentist.example")).Any(a => a.Role == InviteRole.Work).ShouldBe(expected);
     }
 
     [Fact]
     public void Work_is_invited_to_an_all_day_appointment_on_a_working_day() =>
-        Roles(Policy().Resolve(ValidAppt(new DateTime(2027, 1, 15), null, allDay: true), From("x@unknown.example"))).ShouldBe([InviteRole.Work]);
+        Roles(Policy().Resolve(ValidAppt(new DateTime(2027, 1, 15), null, allDay: true), From("x@dentist.example"))).ShouldBe([InviteRole.Work]);
 
     [Theory]
     [InlineData(ValidationStatus.Review)]
     [InlineData(ValidationStatus.Rejected)]
     public void Work_requires_an_accepted_item(ValidationStatus status) =>
-        Policy().Resolve(ValidAppt(Friday, status: status), From("x@unknown.example")).ShouldBeEmpty();
+        Policy().Resolve(ValidAppt(Friday, status: status), From("x@dentist.example")).ShouldBeEmpty();
 
     [Fact]
     public void Work_is_not_invited_without_a_configured_address() =>
-        Policy(("Invitees:Work:Email", "")).Resolve(ValidAppt(Friday), From("x@unknown.example")).ShouldBeEmpty();
+        Policy(("Invitees:Work:Email", ""), ("Invitees:Work:Enabled", "false")).Resolve(ValidAppt(Friday), From("x@dentist.example")).ShouldBeEmpty();
 
     [Fact]
     public void Work_respects_configured_working_days()
     {
         var p = Policy(("Invitees:Work:WorkingHours:Days:4", "Sat"));
-        Roles(p.Resolve(ValidAppt(Saturday), From("x@unknown.example"))).ShouldBe([InviteRole.Work]);
+        Roles(p.Resolve(ValidAppt(Saturday), From("x@dentist.example"))).ShouldBe([InviteRole.Work]);
     }
 
     [Fact]

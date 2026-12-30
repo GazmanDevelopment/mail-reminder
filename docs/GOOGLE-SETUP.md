@@ -116,6 +116,8 @@ Restart the app. The log should show the account in the next cycle (`Cycle done:
    ```
 6. Restart the app.
 
+**Sender checks in IMAP mode:** the source is hard-wired to `imap.gmail.com`, so it trusts only the `Authentication-Results` header written by `mx.google.com`, the same as the Gmail API.
+
 **How it stays read-only:** the code connects to `imap.gmail.com` over TLS and can only open a folder read-only. It never sets flags, moves, deletes or expunges, and there is a test that fails if any code path could. The password is still all-powerful if it leaks, so keep `secrets/` at mode `700` on an encrypted dataset, and revoke the app password if you ever doubt it.
 
 ---

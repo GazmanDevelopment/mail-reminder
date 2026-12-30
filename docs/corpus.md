@@ -70,6 +70,9 @@ Rules:
   18 to 20 January 2027 is `start: "2027-01-18T00:00"` and `end: "2027-01-21T00:00"`.
 - **Optional fields are only compared when present.** Leave out `end`, `amount`, `reference` or
   `location_contains` where the email doesn't make the answer clear.
+- **Sender checks.** Exported emails carry no verification result, so `eval` treats every corpus email as coming from a
+  verified sender. Whether an invite is blocked because a sender failed verification is covered by the adversarial
+  fixtures in `tests/fixtures/injection`, not by `eval`.
 - **"Today".** `eval` sets "today" and "received" from the email's `Date:` header, so relative dates
   ("tomorrow", "next Tuesday") have a fixed answer. An optional `today: "YYYY-MM-DD"` on a file overrides it.
 - **`invite_spouse: true`** means the spouse should end up invited to this item, either because the email says the

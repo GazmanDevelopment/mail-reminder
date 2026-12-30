@@ -169,8 +169,8 @@ public sealed class Harness : IDisposable
     }
 
     public static MailItem Msg(string id, string body = BillBody, string subject = "Your bill", string from = "billing@energy.example",
-        string account = "acct", bool calendar = false) =>
-        new(account, "test", id, new DateTimeOffset(2026, 12, 9, 2, 0, 0, TimeSpan.Zero), from, "Energy Co", subject, body, [], calendar);
+        string account = "acct", bool calendar = false, bool? authenticated = true) =>
+        new(account, "test", id, new DateTimeOffset(2026, 12, 9, 2, 0, 0, TimeSpan.Zero), from, "Energy Co", subject, body, [], calendar, authenticated);
 
     public static ExtractionResult Result(params ExtractedItem[] items) => new(items, "test-model", "v6", "{}");
 }

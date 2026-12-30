@@ -28,8 +28,8 @@ public static class TestData
       "Filters": { "OwnAddresses": ["me@example.com"], "IgnoreSenders": ["@newsletter.example"], "BillSenders": ["@energy.example"], "AppointmentSenders": ["@dentist.example"], "Keywords": ["due date", "invoice", "appointment"] },
       "Validation": { "ReviewBelowConfidence": 0.7, "RejectBelowConfidence": 0.4, "MaxDaysInPast": 7, "MaxMonthsAhead": 18 },
       "Invitees": {
-        "Spouse": { "Email": "partner@example.com", "Aliases": ["Sam", "partner", "spouse"], "AllowedKinds": ["appointment", "bill"], "TrustedSendersOnly": true, "ResponseRequested": true },
-        "Work": { "Email": "me@work.example", "AllowedKinds": ["appointment"], "WorkingHours": { "Days": ["Mon", "Tue", "Wed", "Thu", "Fri"], "Start": "08:00", "End": "17:30" }, "ResponseRequested": false },
+        "Spouse": { "Enabled": true, "Email": "partner@example.com", "Aliases": ["Sam", "partner", "spouse"], "AllowedKinds": ["appointment", "bill"], "TrustedSendersOnly": true, "ResponseRequested": true },
+        "Work": { "Enabled": true, "Email": "me@work.example", "AllowedKinds": ["appointment"], "WorkingHours": { "Days": ["Mon", "Tue", "Wed", "Thu", "Fri"], "Start": "08:00", "End": "17:30" }, "ResponseRequested": false },
         "TrustedSenders": ["@dentist.example", "@gpclinic.example"]
       },
       "Alerts": { "NtfyUrl": "https://ntfy.example", "Topic": "mail-reminder" },
@@ -72,7 +72,7 @@ public static class TestData
         string body = BillBody, string subject = "Your bill", string from = "billing@energy.example",
         string? fromName = "Energy Co", DateTimeOffset? received = null, params AttachmentText[] attachments) =>
         new("acct", "test", "msg-1", received ?? new DateTimeOffset(2026, 12, 9, 2, 0, 0, TimeSpan.Zero),
-            from, fromName, subject, body, attachments, false);
+            from, fromName, subject, body, attachments, false, SenderAuthenticated: true);   // a verified sender unless a test says otherwise
 
     public static ExtractedItem Bill(
         string title = "Energy Co bill due", string counterparty = "Energy Co", string? due = "2027-01-15",

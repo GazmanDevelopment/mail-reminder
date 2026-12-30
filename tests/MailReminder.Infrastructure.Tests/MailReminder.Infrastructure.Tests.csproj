@@ -12,6 +12,10 @@
     <PackageReference Include="Microsoft.Extensions.Configuration.Json" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Synthetic emails that try to get an invite out of the system. They hold no real data and are committed. -->
+    <Content Include="..\fixtures\injection\*.eml" Link="fixtures\injection\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <Using Include="Xunit" />
     <Using Include="Shouldly" />
     <Using Include="MailReminder.Core" />

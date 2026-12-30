@@ -177,6 +177,20 @@ public class ItemValidatorTests
     }
 
     [Fact]
+    public void A_sender_that_failed_authentication_is_held_for_review_with_its_own_reason_code()
+    {
+        var o = Run(Bill(), Mail() with { SenderAuthenticated = false });
+        o.Status.ShouldBe(ValidationStatus.Review);
+        o.Reasons.ShouldBe([ReasonCodes.SenderAuthFailed]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(null)]
+    public void A_verified_or_unknown_sender_is_not_held_for_review_on_that_account(bool? authenticated) =>
+        Run(Bill(), Mail() with { SenderAuthenticated = authenticated }).Status.ShouldBe(ValidationStatus.Accepted);
+
+    [Fact]
     public void An_all_day_range_goes_to_review_so_a_person_checks_the_end_date()
     {
         var mail = Mail("Year 6 camp is 18 to 20 January 2027.");

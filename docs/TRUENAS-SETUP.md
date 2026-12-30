@@ -72,6 +72,7 @@ Create `/mnt/tank/apps/mail-reminder/config/appsettings.json`, for example with 
   },
   "Invitees": {
     "Spouse": {
+      "Enabled": false,
       "Email": "<partner's address, or leave empty to never invite>",
       "Aliases": ["<partner's first name>", "partner", "spouse", "support person"],
       "AllowedKinds": ["appointment", "bill"],
@@ -80,6 +81,7 @@ Create `/mnt/tank/apps/mail-reminder/config/appsettings.json`, for example with 
       "ResponseRequested": true
     },
     "Work": {
+      "Enabled": false,
       "Email": "<work address, or leave empty>",
       "AllowedKinds": ["appointment"],
       "WorkingHours": { "Days": ["Mon", "Tue", "Wed", "Thu", "Fri"], "Start": "08:00", "End": "17:30" },
@@ -94,8 +96,9 @@ Create `/mnt/tank/apps/mail-reminder/config/appsettings.json`, for example with 
 Notes:
 
 - Backslashes in JSON are doubled: `Inbox\\Receipts`.
-- Leave `Spouse.Email` and `Work.Email` empty while you are only watching. Invites are not sent in this version in any case.
+- Leave both `Enabled` switches `false` while you are only watching. Even with `DryRun` off, no invite goes out until a role's `Enabled` is `true`. Turning one on needs that role's address.
 - `TrustedSenders` and `AlwaysInviteSenders` entries are either `@domain` (that exact domain) or a full address.
+- `TrustedAuthservId` (optional, per Microsoft account, for example `hotmail.com`) makes only a topmost `Authentication-Results` header written by that server count as the sender verdict. Leave it out unless you know your mailbox host's name.
 - The settings are checked when the app starts. A mistake stops it with a clear message in the logs, and the container then restarts and fails again. Read the logs (section 6) rather than guessing.
 - Storage paths already default to `/data`, `/keys` and `/secrets`, which match the compose file, so don't set them.
 - The file contains your IDs and addresses. Keep it on the NAS. Never commit it.
@@ -232,7 +235,7 @@ SELECT outcome, COUNT(*) FROM processed_messages GROUP BY outcome;
 SELECT validation, reasons, COUNT(*) FROM extractions GROUP BY validation, reasons;
 
 -- the reminders it would have made
-SELECT status, attendees, created_at FROM reminders ORDER BY created_at DESC;
+SELECT status, attendees, invited, created_at FROM reminders ORDER BY created_at DESC;
 ```
 
 The `extractions` table keeps a short excerpt of each email around the date (up to 500 characters). That is personal data, so keep the copy private and delete it when you're done.
@@ -251,9 +254,33 @@ Only do this when the shadow-mode review in section 7 looks right and your corpu
 
 Notes:
 
+- Invites are a separate step: see "Turning on invites" below.
 - Mail already processed in shadow mode is not re-read, so only mail arriving after the switch gets events. To write one earlier message, run `replay --message <accountId:messageId> --commit` in the container, which writes only when `DryRun` is `false`. Without `--commit`, `replay` is a preview that changes nothing.
 - The first time you see them, Outlook shows the two categories without a colour. Give them colours once under Categories in Outlook. The app can't create them (that needs another permission).
 - A lost or restored database cannot cause duplicates: before creating, the app asks the calendar whether an event with the same key already exists.
+
+### Turning on invites
+
+Creating an event with attendees makes Outlook email them, so do this slowly and one person at a time. Do not start until calendar writes have run cleanly for at least a week.
+
+1. **Check who would be invited.** Each event already records the roles it would invite in the `reminders.attendees` column (see section 7). Once invites are on, the `invited` column shows who was actually put on each event. Look at a week of rows and confirm the right events resolve to `["work"]` or `["spouse"]` and nothing odd does.
+2. **Work first.** Set `Invitees.Work.Enabled` to `true` (it needs `Work.Email`, the working hours and at least one entry in `TrustedSenders`) and restart. Watch a week of invites. The work account sees the real title, time and place, with the body "Personal appointment, created automatically" and nothing else.
+3. **Then your partner.** Set `Invitees.Spouse.Enabled` to `true` and restart. Check the first few invites with them, including what Outlook sends.
+4. To stop, set the switch back to `false` and restart. Invites already sent can't be recalled by the app. Delete or update those events in Outlook.
+
+What has to be true before anyone is invited, all at once:
+
+| Rule | Spouse | Work |
+| --- | --- | --- |
+| The item is Accepted (not held for review) | yes | yes |
+| The sender's DMARC result is a pass (`RequireAuthenticatedSender`) | yes | yes |
+| The sender is in `TrustedSenders` (text route), or in `Spouse.AlwaysInviteSenders` (rule route) | yes | `TrustedSendersOnly`, default yes |
+| The email asks for the partner, and the model's quoted words are in the email | text route only | no |
+| The kind is allowed | yes | appointment only |
+| The appointment overlaps your working hours on a working day | no | yes |
+| The role's `Enabled` is `true` | yes | yes |
+
+An unknown DMARC result gives at most a "Suggested: invite ..." note in the event. A failed one gives nothing.
 
 ## 9. Upgrading and rolling back
 

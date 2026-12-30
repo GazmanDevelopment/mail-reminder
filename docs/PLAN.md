@@ -333,7 +333,8 @@ CREATE TABLE reminders (
   extraction_id   INTEGER NOT NULL REFERENCES extractions(id),
   graph_event_id  TEXT,                -- null in shadow mode
   status          TEXT NOT NULL,       -- Shadow | Created | Review | Failed
-  attendees       TEXT,                -- JSON: ["spouse","work"], roles not addresses
+  attendees       TEXT,                -- JSON: ["spouse","work"], roles the policy resolved, not addresses
+  invited         TEXT,                -- JSON: roles actually put on the event (null if none), added by migration 2
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL
 );
@@ -660,6 +661,7 @@ How phase 4 behaves, as built:
 - **Multi-day all-day events go to Review.** Calendars store the end of an all-day range as the midnight after the last day, and a model can be a day out. A range of more than one day gets the reason code `ALL_DAY_RANGE` and is written to the review category for a person to check. A single all-day day is accepted as normal.
 - **A Review event is not recategorised later.** If the first email made an item Review and a clearer follow-up makes the same item Accepted, the existing event stays in the review category. Move it by hand in Outlook. The reminder row keeps its first event id, so nothing is duplicated.
 - **A permission problem is not a bad message.** A 403 from the calendar (the permission was not consented to) stops that account, alerts, and leaves the mail pending, whatever the number of cycles. A message that fails transiently for 6 cycles in a row starts counting attempts, so a poison message can be parked and stops blocking the account.
+- **Invites come later.** The phase 4 guard that stripped attendees is gone: invites are controlled by the per-role switches above (phase 6).
 - **Going live with a shadow backlog.** Messages already processed in shadow mode are final and are not looked at again, so switching `DryRun` off only writes events for mail that arrives afterwards. To write one earlier message, use `replay --message <accountId:messageId> --commit`. It writes an event only if `DryRun` is `false`. Without `--commit` it is a pure preview.
 - **Debug commands.** `replay` and the read-only `calendar-check` (see the CLI help).
 
@@ -713,6 +715,19 @@ include adversarial cases for it too: lookalike domains, display names that impe
 - [ ] Turn on Work first and check one week of invites
 - [ ] Then turn on Spouse. Confirm the first few invites with her look right
 - [ ] Trusted-sender and always-invite checks use the address, never the display name
+
+How phase 6 behaves, as built:
+
+- **Three switches, all off by default.** `Invitees.Spouse.Enabled` and `Invitees.Work.Enabled` decide which roles may be added to a real event. With a role off, the policy still works out who it would invite and `reminders.attendees` records it, so shadow review shows what turning it on would do, but the event stays owner-only with its normal body. `Worker.DryRun` still decides whether anything is written at all. Turning a role on needs a valid address for it, or the app refuses to start.
+- **Roles, not addresses.** The policy and the event carry roles only. `GraphCalendarSink` is the single place a role becomes an address, and the address comes from `Invitees.*.Email`. An address in the email, the model's output or any event field can never become an attendee. A role with no configured address stops the write before anything is sent.
+- **The sender must be verified.** `Invitees.RequireAuthenticatedSender` (default `true`) means an invite needs the sender's DMARC result to be a pass, for both roles and both spouse routes. A failed result gets nothing, not even a suggestion, and the item goes to Review with the reason `SENDER_AUTH_FAILED`. An unknown result (no verdict, or none on the topmost header) gets at most the "Suggested: invite ..." note.
+- **Work is trust-gated too.** The plan's work rule did not look at the sender. A stranger whose own domain passes its own DMARC could have put an event, with a title they chose, on the employer's calendar. `Invitees.Work.TrustedSendersOnly` (default `true`) requires the sender to be in `TrustedSenders`. Set it to `false` only if you want the original "any appointment in working hours" behaviour. Verification still applies either way.
+- **What the invited people see.** Event-level `responseRequested` is `true` if any invited role has `ResponseRequested`. When the work account is invited the body is only the fixed line "Personal appointment, created automatically", whoever else is on the event. Review items are never invited. Creating an event with attendees makes Outlook email them, which is why an event is only created once: duplicates are caught before anything is sent.
+- **Resolved is not invited.** `reminders.attendees` is what the policy resolved (useful in shadow mode); `reminders.invited` is who was really put on the event the app created in that run. It stays null in dry run, for an event found already in the calendar, and for a reminder the database already had. When a resolved spouse is switched off, the event body carries the "Suggested: invite ..." note instead. The "invited" log line appears only when an event was actually created.
+- **Work needs a sender list.** `Work.Enabled` with `Work.TrustedSendersOnly` true and an empty `TrustedSenders` is a startup error, since no sender could ever qualify.
+- **Pinning the verdict's server.** A Microsoft account can set `TrustedAuthservId` (for example `hotmail.com`) so that only a topmost `Authentication-Results` header written by that server counts. Gmail always requires `mx.google.com`. IMAP mode only talks to `imap.gmail.com`, so it uses the same rule.
+- **Events already written stay as they are.** An event created before a role was switched on is not changed later (version 1 never updates events).
+- **Adversarial tests.** `tests/fixtures/injection` holds 13 synthetic emails: an instruction to invite, links in the date line, a display name quoting a trusted address, a marketing email that mentions the partner, a lookalike of a trusted domain, a trusted address that failed DMARC, a DMARC pass planted by the sender, no verdict at all, addresses in every field, a lookalike always-invite sender, an item held for review, and two genuine controls. Each is run through the real validator, policy, event builder and Graph payload with a worst-case model reply, and a final test requires that any address in an event is one of the two configured ones. A deliberate mutation of two rules turned six of these tests red.
 - [ ] Always-invite list reviewed: only senders whose bills you both need to see
 
 ### Phase 7: Hardening

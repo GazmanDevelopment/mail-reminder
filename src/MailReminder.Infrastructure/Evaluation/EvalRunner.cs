@@ -61,6 +61,10 @@ public sealed class EvalRunner(
 
         if (mail.HasCalendarPart) return new ActualFile(name, true, []);
 
+        // Exported corpus files carry no sender verdict. The evaluation measures extraction and the invite rules, not sender
+        // checks, so every corpus email is treated as from a verified sender. That is also the stricter way to look for false invites.
+        mail = mail with { SenderAuthenticated = true };
+
         var local = TimeZoneInfo.ConvertTime(mail.ReceivedAt, _tz);
         var today = expected.Today ?? DateOnly.FromDateTime(local.DateTime);
         clock.Now = expected.Today is { } t

@@ -11,6 +11,13 @@ public class LiveWriteTests
     private static Task<MessageCommit> Live(Harness h, MailItem mail, int prior = 0) =>
         h.Pipeline.ProcessAsync(mail, new PipelineState(dryRun: false), prior, default);
 
+    /// <summary>Resolves the spouse only, with no suggestion of its own.</summary>
+    private sealed class SpouseOnlyPolicy : IInvitePolicy
+    {
+        public IReadOnlyList<Attendee> Resolve(ValidatedItem item, MailItem source) => Decide(item, source).Attendees;
+        public InviteDecision Decide(ValidatedItem item, MailItem source) => new([new Attendee(InviteRole.Spouse)], false);
+    }
+
     private sealed class FixedPolicy : IInvitePolicy
     {
         public IReadOnlyList<Attendee> Resolve(ValidatedItem item, MailItem source) => Decide(item, source).Attendees;
@@ -141,30 +148,131 @@ public class LiveWriteTests
         h.Store.Reminders.Count.ShouldBe(1);
     }
 
-    // ---------------- no invites in this phase ----------------
+    // ---------------- invites: only roles switched on in config reach an event ----------------
+
+    private static Harness ApptHarness(params (string, string?)[] config) =>
+        new(_ => Result(Appointment(dateText: "Friday 15 January at 10:30am")), null,
+            services => services.AddSingleton<IInvitePolicy>(new FixedPolicy()), config);
+
+    private static MailItem ApptMail() =>
+        Msg("m1", body: "Your appointment is Friday 15 January at 10:30am.", subject: "Appointment", from: "reception@dentist.example");
 
     [Fact]
-    public async Task Even_when_the_policy_resolves_attendees_the_written_event_has_none_and_keeps_its_normal_body()
+    public async Task With_both_roles_switched_off_the_event_has_no_attendees_and_keeps_its_normal_body_but_the_roles_are_recorded()
     {
-        using var h = new Harness(_ => Result(Appointment(dateText: "Friday 15 January at 10:30am")), null,
-            services => services.AddSingleton<IInvitePolicy>(new FixedPolicy()));
-        var mail = Msg("m1", body: "Your appointment is Friday 15 January at 10:30am.", subject: "Appointment", from: "reception@dentist.example");
-        var c = await Live(h, mail);
+        using var h = ApptHarness(("Invitees:Spouse:Enabled", "false"), ("Invitees:Work:Enabled", "false"));
+        var c = await Live(h, ApptMail());
 
         var e = h.Sink.Created.Single();
         e.Attendees.ShouldBeEmpty();
         e.Body.ShouldNotBe(EventBuilder.WorkBody);   // the fixed work line is only for events the work account can read
         e.Body.ShouldContain("Counterparty:");
-        c.Items.Single().Reminder!.Attendees.ShouldBe([InviteRole.Spouse, InviteRole.Work]);   // recorded for review, never sent
+        c.Items.Single().Reminder!.Attendees.ShouldBe([InviteRole.Spouse, InviteRole.Work]);   // still recorded, so shadow review shows who would be invited
     }
 
     [Fact]
-    public async Task An_event_handed_to_the_sink_with_attendees_is_stripped_by_the_pipeline_guard()
+    public async Task Only_the_roles_switched_on_are_added_to_the_event()
+    {
+        using var workOnly = ApptHarness(("Invitees:Spouse:Enabled", "false"), ("Invitees:Work:Enabled", "true"));
+        await Live(workOnly, ApptMail());
+        workOnly.Sink.Created.Single().Attendees.Select(a => a.Role).ShouldBe([InviteRole.Work]);
+
+        using var spouseOnly = ApptHarness(("Invitees:Spouse:Enabled", "true"), ("Invitees:Work:Enabled", "false"));
+        await Live(spouseOnly, ApptMail());
+        spouseOnly.Sink.Created.Single().Attendees.Select(a => a.Role).ShouldBe([InviteRole.Spouse]);
+    }
+
+    [Fact]
+    public async Task With_the_work_account_invited_the_event_body_is_only_the_fixed_line()
+    {
+        using var h = ApptHarness(("Invitees:Spouse:Enabled", "true"), ("Invitees:Work:Enabled", "true"));
+        await Live(h, ApptMail());
+        var e = h.Sink.Created.Single();
+        e.Attendees.Select(a => a.Role).ShouldBe([InviteRole.Spouse, InviteRole.Work], ignoreOrder: true);
+        e.Body.ShouldBe(EventBuilder.WorkBody);   // no amount, reference or sender detail where the work account can read it
+    }
+
+    // ---------------- what the database says about invites ----------------
+
+    [Fact]
+    public async Task A_freshly_created_event_records_who_was_actually_invited_apart_from_who_the_policy_resolved()
+    {
+        using var h = ApptHarness(("Invitees:Spouse:Enabled", "false"), ("Invitees:Work:Enabled", "true"));
+        var c = await Live(h, ApptMail());
+        var r = c.Items.Single().Reminder!;
+        r.Attendees.ShouldBe([InviteRole.Spouse, InviteRole.Work]);   // resolved
+        r.Invited.ShouldBe([InviteRole.Work]);                         // really on the event
+    }
+
+    [Fact]
+    public async Task An_event_that_already_existed_in_the_calendar_invited_nobody_now()
+    {
+        using var h = ApptHarness(("Invitees:Spouse:Enabled", "true"), ("Invitees:Work:Enabled", "true"));
+        h.Sink.Existing = _ => "found-in-calendar";   // for example the database was lost and restored
+        var c = await Live(h, ApptMail());
+        var r = c.Items.Single().Reminder!;
+        (r.GraphEventId, r.Invited).ShouldBe(("found-in-calendar", null));
+        h.Sink.Created.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task A_reminder_the_database_already_has_an_event_for_invites_nobody_again()
+    {
+        using var h = ApptHarness(("Invitees:Spouse:Enabled", "true"), ("Invitees:Work:Enabled", "true"));
+        var first = await Live(h, ApptMail());
+        await h.Store.CommitMessageAsync(first, default);
+
+        var again = await Live(h, ApptMail());
+        h.Sink.Created.Count.ShouldBe(1);
+        again.Items.Single().Reminder!.Invited.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task In_dry_run_nothing_is_recorded_as_invited()
+    {
+        using var h = ApptHarness(("Invitees:Spouse:Enabled", "true"), ("Invitees:Work:Enabled", "true"));
+        var c = await h.Pipeline.ProcessAsync(ApptMail(), new PipelineState(dryRun: true), 0, default);
+        c.Items.Single().Reminder!.Invited.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task A_resolved_spouse_who_is_switched_off_becomes_a_suggestion_in_the_event_body()
     {
         using var h = new Harness(_ => Result(Appointment(dateText: "Friday 15 January at 10:30am")), null,
+            services => services.AddSingleton<IInvitePolicy>(new SpouseOnlyPolicy()),
+            ("Invitees:Spouse:Enabled", "false"), ("Invitees:Work:Enabled", "false"));
+        await Live(h, ApptMail());
+        var e = h.Sink.Created.Single();
+        e.Attendees.ShouldBeEmpty();
+        e.Body.ShouldContain("Suggested: invite Sam");
+    }
+
+    [Fact]
+    public async Task Both_roles_are_off_by_default_in_a_fresh_configuration()
+    {
+        var fresh = new InviteesOptions();
+        (fresh.Spouse.Enabled, fresh.Work.Enabled).ShouldBe((false, false));
+        await Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task In_dry_run_no_calendar_is_touched_whatever_is_switched_on()
+    {
+        using var h = ApptHarness(("Invitees:Spouse:Enabled", "true"), ("Invitees:Work:Enabled", "true"));
+        var c = await h.Pipeline.ProcessAsync(ApptMail(), new PipelineState(dryRun: true), 0, default);
+        h.Sink.Calls.ShouldBeEmpty();
+        c.Items.Single().Reminder!.Attendees.ShouldBe([InviteRole.Spouse, InviteRole.Work]);
+    }
+
+    [Fact]
+    public async Task A_review_item_is_never_invited_whatever_the_policy_says()
+    {
+        using var h = new Harness(_ => Result(Appointment(dateText: "Friday 15 January at 10:30am", confidence: 0.5)), null,
             services => services.AddSingleton<IInvitePolicy>(new FixedPolicy()));
-        await Live(h, Msg("m1", body: "Your appointment is Friday 15 January at 10:30am.", subject: "Appointment"));
-        h.Sink.Calls.ShouldAllBe(e => e.Attendees.Count == 0);
+        await Live(h, ApptMail());
+        var e = h.Sink.Created.Single();
+        e.Categories.ShouldBe(["Auto-Reminder: Review"]);
+        e.Attendees.ShouldBeEmpty();
     }
 
     // ---------------- failures ----------------

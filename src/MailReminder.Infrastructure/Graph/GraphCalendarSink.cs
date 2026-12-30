@@ -18,9 +18,14 @@ public sealed class DisabledCalendarSink : ICalendarSink
 /// <item>look for an existing event that carries this dedupe key in a single-value extended property (this also covers a lost or restored database);</item>
 /// <item>otherwise create it with <c>transactionId</c> set to the key, so Graph itself drops a retried POST, and with the same extended property.</item>
 /// </list>
-/// The database check that comes before step 1 lives in the pipeline. No attendees are ever sent.
+/// The database check that comes before step 1 lives in the pipeline.
+/// <para>
+/// Attendees are the one thing here that reaches other people (creating an event with attendees makes Graph email them an
+/// invitation). The event carries roles only. This class turns a role into an address from the <c>Invitees</c> configuration,
+/// and from nowhere else: no address in the event, the extracted data or the email can become an attendee.
+/// </para>
 /// </summary>
-public sealed class GraphCalendarSink(GraphClient graph, ILogger<GraphCalendarSink> log) : ICalendarSink
+public sealed class GraphCalendarSink(GraphClient graph, InviteesOptions invitees, ILogger<GraphCalendarSink> log) : ICalendarSink
 {
     /// <summary>Fixed for this app: events created by it carry this named property, which holds the dedupe key. Never change it.</summary>
     public const string ExtendedPropertyGuid = "217775db-34d3-4bd1-824a-e211691dbe21";
@@ -32,8 +37,8 @@ public sealed class GraphCalendarSink(GraphClient graph, ILogger<GraphCalendarSi
 
     public async Task<CalendarWriteResult> CreateAsync(ReminderEvent evt, CancellationToken ct)
     {
-        // Invites arrive in phase 6, behind their own config flags. Until then nothing may carry an attendee.
-        if (evt.Attendees.Count > 0) throw new InvalidOperationException("Invites are not enabled: an event must have no attendees.");
+        // Built first: a role with no configured address fails here, before anything is sent anywhere.
+        var payload = BuildPayload(evt, invitees);
 
         try
         {
@@ -43,10 +48,10 @@ public sealed class GraphCalendarSink(GraphClient graph, ILogger<GraphCalendarSi
                 return new CalendarWriteResult(CalendarWriteStatus.AlreadyExists, existing);
             }
 
-            using var created = await graph.PostJsonAsync("me/events", BuildPayload(evt).ToJsonString(), ct);
+            using var created = await graph.PostJsonAsync("me/events", payload.ToJsonString(), ct);
             var id = created.RootElement.TryGetProperty("id", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
             if (string.IsNullOrEmpty(id)) throw new CalendarWriteException("Graph created an event but returned no id.", transient: false);
-            log.LogInformation("Created {Kind} event for key {Key}", evt.Kind, evt.DedupeKey[..8]);
+            log.LogInformation("Created {Kind} event for key {Key} with {Attendees} attendee(s)", evt.Kind, evt.DedupeKey[..8], evt.Attendees.Count);
             return new CalendarWriteResult(CalendarWriteStatus.Created, id);
         }
         catch (GraphException ex) when (ex.StatusCode == HttpStatusCode.Forbidden)
@@ -86,7 +91,7 @@ public sealed class GraphCalendarSink(GraphClient graph, ILogger<GraphCalendarSi
         return null;
     }
 
-    internal static JsonObject BuildPayload(ReminderEvent evt)
+    internal static JsonObject BuildPayload(ReminderEvent evt, InviteesOptions invitees)
     {
         const string format = "yyyy-MM-dd'T'HH:mm:ss.0000000";
         var tz = GraphTimeZone(evt.TimeZone);
@@ -105,8 +110,32 @@ public sealed class GraphCalendarSink(GraphClient graph, ILogger<GraphCalendarSi
             ["singleValueExtendedProperties"] = new JsonArray(new JsonObject { ["id"] = ExtendedPropertyId, ["value"] = evt.DedupeKey }),
         };
         if (!string.IsNullOrWhiteSpace(evt.Location)) payload["location"] = new JsonObject { ["displayName"] = evt.Location };
-        return payload;   // there is deliberately no "attendees" property
+
+        var roles = evt.Attendees.Select(a => a.Role).Distinct().ToList();
+        if (roles.Count > 0)
+        {
+            payload["attendees"] = new JsonArray(roles.Select(r => (JsonNode)new JsonObject
+            {
+                ["emailAddress"] = new JsonObject { ["address"] = AddressFor(r, invitees) },
+                ["type"] = "required",
+            }).ToArray());
+            // One flag covers the whole event: ask for a response if any invited role should give one.
+            payload["responseRequested"] = roles.Any(r => ResponseRequestedFor(r, invitees));
+        }
+        return payload;   // with no roles there is deliberately no "attendees" property at all
     }
+
+    /// <summary>The only place a role becomes an address, and the address comes from configuration.</summary>
+    internal static string AddressFor(InviteRole role, InviteesOptions invitees)
+    {
+        var address = role switch { InviteRole.Spouse => invitees.Spouse.Email, InviteRole.Work => invitees.Work.Email, _ => "" };
+        return string.IsNullOrWhiteSpace(address)
+            ? throw new InvalidOperationException($"No address is configured for the {role} role, so it cannot be invited.")
+            : address.Trim();
+    }
+
+    private static bool ResponseRequestedFor(InviteRole role, InviteesOptions invitees) =>
+        role switch { InviteRole.Spouse => invitees.Spouse.ResponseRequested, InviteRole.Work => invitees.Work.ResponseRequested, _ => false };
 
     /// <summary>Graph accepts Windows zone names everywhere. IANA ids such as Australia/Sydney are converted where the runtime can.</summary>
     internal static string GraphTimeZone(string ianaOrWindows) =>

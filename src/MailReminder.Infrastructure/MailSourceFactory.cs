@@ -14,6 +14,7 @@ public sealed class MailSourceFactory(
     IOptions<StorageOptions> storage,
     IOptions<WorkerOptions> worker,
     IOptions<CalendarOptions> calendar,
+    IOptions<InviteesOptions> invitees,
     IHttpClientFactory httpFactory,
     ISecretProvider secrets,
     IStateStore store,
@@ -90,7 +91,7 @@ public sealed class MailSourceFactory(
         var account = accounts.Value.Microsoft.FirstOrDefault(a => a.Id.Equals(calendar.Value.AccountId, StringComparison.OrdinalIgnoreCase));
         // Option validation guarantees an account when writes are on. Without one (dry-run, Gmail only), the calendar is never called.
         if (account is null) return new DisabledCalendarSink();
-        return new GraphCalendarSink(ClientFor(account), loggers.CreateLogger<GraphCalendarSink>());
+        return new GraphCalendarSink(ClientFor(account), invitees.Value, loggers.CreateLogger<GraphCalendarSink>());
     }
 
     public IReadOnlyList<IMailSource> CreateSources()
@@ -99,7 +100,7 @@ public sealed class MailSourceFactory(
         foreach (var account in accounts.Value.Microsoft)
         {
             var graph = ClientFor(account);
-            sources.Add(new GraphMailSource(account.Id, account.Folders, worker.Value.BackfillDays, graph, store, clock, loggers.CreateLogger<GraphMailSource>()));
+            sources.Add(new GraphMailSource(account.Id, account.Folders, worker.Value.BackfillDays, graph, store, clock, loggers.CreateLogger<GraphMailSource>(), account.TrustedAuthservId));
         }
         foreach (var g in accounts.Value.Gmail)
         {

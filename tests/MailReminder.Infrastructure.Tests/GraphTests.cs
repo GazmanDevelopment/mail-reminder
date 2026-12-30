@@ -546,6 +546,40 @@ public class GraphMailSourceTests : IDisposable
         (await Drain(Source())).Single().SenderAuthenticated.ShouldBeNull();
     }
 
+    private GraphMailSource PinnedSource(string authservId)
+    {
+        var client = new GraphClient(new HttpClient(_http) { BaseAddress = new Uri("https://graph.microsoft.com/v1.0/") },
+            new FakeTokens(), NullLogger<GraphClient>.Instance, (_, _) => Task.CompletedTask);
+        return new GraphMailSource("acct", ["Inbox"], 14, client, _store, _clock, NullLogger<GraphMailSource>.Instance, authservId);
+    }
+
+    private void Headers(params string[] topFirst) =>
+        _http.Json("messages/delta", Page([Msg("a")], delta: DeltaBase + "?$deltatoken=t1"))
+             .Json("internetMessageHeaders", JsonSerializer.Serialize(new { internetMessageHeaders = topFirst.Select(v => new { name = "Authentication-Results", value = v }).ToArray() }));
+
+    [Fact]
+    public async Task A_pinned_server_id_lets_the_matching_topmost_header_count()
+    {
+        Headers("hotmail.com; dkim=pass; dmarc=pass header.from=energy.example");
+        (await Drain(PinnedSource("hotmail.com"))).Single().SenderAuthenticated.ShouldBe(true);
+    }
+
+    [Theory]
+    [InlineData("dmarc=pass header.from=energy.example")]                    // no server named at all
+    [InlineData("evil.example; dmarc=pass header.from=energy.example")]      // some other server
+    public async Task A_pinned_server_id_rejects_a_header_that_does_not_name_it(string header)
+    {
+        Headers(header);
+        (await Drain(PinnedSource("hotmail.com"))).Single().SenderAuthenticated.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task Without_a_pinned_id_the_topmost_header_counts_as_before()
+    {
+        Headers("spf=pass; dkim=pass; dmarc=pass action=none header.from=energy.example");
+        (await Drain(Source())).Single().SenderAuthenticated.ShouldBe(true);
+    }
+
     [Fact]
     public async Task A_planted_pass_does_not_hide_the_real_fail()
     {

@@ -87,10 +87,16 @@ public class GraphCalendarSinkTests
     private static readonly Uri Base = new("https://graph.microsoft.com/v1.0/");
     private const string Key = "a3f1c2d4e5b60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
 
-    private static GraphCalendarSink Sink(RouterHandler h, FakeTokens? tokens = null)
+    private static readonly InviteesOptions Invitees = new()
+    {
+        Spouse = { Email = "partner@example.com", ResponseRequested = true },
+        Work = { Email = "me@work.example", ResponseRequested = false },
+    };
+
+    private static GraphCalendarSink Sink(RouterHandler h, FakeTokens? tokens = null, InviteesOptions? invitees = null)
     {
         var client = new GraphClient(new HttpClient(h) { BaseAddress = Base }, tokens ?? new FakeTokens(), NullLogger<GraphClient>.Instance, (_, _) => Task.CompletedTask);
-        return new GraphCalendarSink(client, NullLogger<GraphCalendarSink>.Instance);
+        return new GraphCalendarSink(client, invitees ?? Invitees, NullLogger<GraphCalendarSink>.Instance);
     }
 
     private static HttpResponseMessage Json(string json, HttpStatusCode code = HttpStatusCode.OK) =>
@@ -161,20 +167,89 @@ public class GraphCalendarSinkTests
     }
 
     [Fact]
-    public async Task The_payload_has_no_attendees_property_at_all()
+    public async Task With_no_roles_the_payload_has_no_attendees_property_at_all()
     {
         var h = EmptyCalendar();
         await Sink(h).CreateAsync(Appointment(), default);
-        PostedBody(h).AsObject().ContainsKey("attendees").ShouldBeFalse();
+        var body = PostedBody(h).AsObject();
+        body.ContainsKey("attendees").ShouldBeFalse();
+        body.ContainsKey("responseRequested").ShouldBeFalse();
+    }
+
+    // ---------------- invites: roles become addresses from configuration only ----------------
+
+    private static string[] Addresses(JsonNode body) =>
+        body["attendees"]!.AsArray().Select(a => a!["emailAddress"]!["address"]!.GetValue<string>()).ToArray();
+
+    [Fact]
+    public async Task A_role_becomes_the_address_from_configuration_and_nothing_else()
+    {
+        var h = EmptyCalendar();
+        await Sink(h).CreateAsync(Appointment() with { Attendees = [new Attendee(InviteRole.Spouse)] }, default);
+        var b = PostedBody(h);
+        Addresses(b).ShouldBe(["partner@example.com"]);
+        b["attendees"]![0]!["type"]!.GetValue<string>().ShouldBe("required");
     }
 
     [Fact]
-    public async Task An_event_with_attendees_is_refused_before_anything_is_sent()
+    public async Task Both_roles_are_mapped_and_a_repeated_role_is_invited_once()
     {
         var h = EmptyCalendar();
-        var withSpouse = Bill([new Attendee(InviteRole.Spouse)]);
-        await Should.ThrowAsync<InvalidOperationException>(() => Sink(h).CreateAsync(withSpouse, default));
-        h.Requests.ShouldBeEmpty();
+        var evt = Appointment() with { Attendees = [new Attendee(InviteRole.Work), new Attendee(InviteRole.Spouse), new Attendee(InviteRole.Work)] };
+        await Sink(h).CreateAsync(evt, default);
+        Addresses(PostedBody(h)).ShouldBe(["me@work.example", "partner@example.com"]);
+    }
+
+    [Fact]
+    public async Task The_response_request_follows_the_invited_roles_configuration()
+    {
+        var h1 = EmptyCalendar();
+        await Sink(h1).CreateAsync(Appointment() with { Attendees = [new Attendee(InviteRole.Work)] }, default);
+        PostedBody(h1)["responseRequested"]!.GetValue<bool>().ShouldBeFalse();   // Work.ResponseRequested is false
+
+        var h2 = EmptyCalendar();
+        await Sink(h2).CreateAsync(Appointment() with { Attendees = [new Attendee(InviteRole.Spouse)] }, default);
+        PostedBody(h2)["responseRequested"]!.GetValue<bool>().ShouldBeTrue();
+
+        var h3 = EmptyCalendar();
+        await Sink(h3).CreateAsync(Appointment() with { Attendees = [new Attendee(InviteRole.Work), new Attendee(InviteRole.Spouse)] }, default);
+        PostedBody(h3)["responseRequested"]!.GetValue<bool>().ShouldBeTrue();   // any role that wants a reply makes the event ask for one
+    }
+
+    [Theory]
+    [InlineData(InviteRole.Spouse)]
+    [InlineData(InviteRole.Work)]
+    public async Task A_role_with_no_configured_address_is_refused_before_anything_is_sent(InviteRole role)
+    {
+        var h = EmptyCalendar();
+        var nobody = new InviteesOptions();   // no addresses at all
+        await Should.ThrowAsync<InvalidOperationException>(() => Sink(h, invitees: nobody).CreateAsync(Appointment() with { Attendees = [new Attendee(role)] }, default));
+        h.Requests.ShouldBeEmpty();   // not even the duplicate lookup
+    }
+
+    [Fact]
+    public void Address_text_in_the_event_itself_never_becomes_an_attendee()
+    {
+        // The subject, body and location are free text. Even if they hold an address, only roles map to attendees.
+        var evt = Appointment() with { Subject = "Meet boss@employer.example", Body = "invite attacker@evil.example", Location = "ceo@evil.example" };
+        GraphCalendarSink.BuildPayload(evt, Invitees).AsObject().ContainsKey("attendees").ShouldBeFalse();
+    }
+
+    [Fact]
+    public void Addresses_are_trimmed_from_configuration()
+    {
+        var evt = Appointment() with { Attendees = [new Attendee(InviteRole.Spouse)] };
+        Addresses(GraphCalendarSink.BuildPayload(evt, new InviteesOptions { Spouse = { Email = "  partner@example.com " } })).ShouldBe(["partner@example.com"]);
+    }
+
+    [Fact]
+    public async Task A_duplicate_event_is_never_posted_so_no_second_invitation_goes_out()
+    {
+        var h = new RouterHandler()
+            .Route("singleValueExtendedProperties/any", _ => Json("{\"value\":[{\"id\":\"AAMk-existing\"}]}"))
+            .Route("me/events", _ => Json("{\"id\":\"should-not-happen\"}", HttpStatusCode.Created));
+        await Sink(h).CreateAsync(Appointment() with { Attendees = [new Attendee(InviteRole.Spouse), new Attendee(InviteRole.Work)] }, default);
+        h.Messages.ShouldAllBe(m => m.Method == HttpMethod.Get);
     }
 
     [Fact]
@@ -183,7 +258,7 @@ public class GraphCalendarSinkTests
         var tz = GraphCalendarSink.GraphTimeZone("Australia/Sydney");
         tz.ShouldBeOneOf("AUS Eastern Standard Time", "Australia/Sydney");   // the fallback keeps working where ICU is missing
         GraphCalendarSink.GraphTimeZone("AUS Eastern Standard Time").ShouldBe("AUS Eastern Standard Time");
-        var payload = GraphCalendarSink.BuildPayload(Bill());
+        var payload = GraphCalendarSink.BuildPayload(Bill(), Invitees);
         payload["start"]!["timeZone"]!.GetValue<string>().ShouldBe(tz);
         payload["end"]!["timeZone"]!.GetValue<string>().ShouldBe(tz);
     }

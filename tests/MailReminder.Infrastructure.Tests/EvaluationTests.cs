@@ -318,6 +318,17 @@ public class EvalRunnerTests
     }
 
     [Fact]
+    public async Task Corpus_mail_is_treated_as_verified_so_the_invite_rules_can_be_measured()
+    {
+        MailItem? seen = null;
+        using var dir = new TempDir();
+        WriteEml(dir.File("a.eml"), "Appointment Friday 15 January 2027 at 10:30am.");
+        File.WriteAllText(dir.File("expected.yaml"), "a.eml:\n  items:\n    - kind: appointment\n      start: \"2027-01-15T10:30\"\n");
+        await Run(dir, new FakeExtractor(i => { seen = i.Mail; return Result(Appt("2027-01-15T10:30", "Friday 15 January 2027 at 10:30am")); }));
+        seen!.SenderAuthenticated.ShouldBe(true);
+    }
+
+    [Fact]
     public async Task Counts_a_spouse_false_positive_end_to_end()
     {
         using var dir = new TempDir();

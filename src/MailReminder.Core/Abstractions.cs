@@ -82,7 +82,8 @@ public sealed record ExtractionRecord(
 /// <see cref="GraphEventId"/> is set only when a calendar event exists for this reminder (written now, or found already
 /// there). <see cref="Attendees"/> are the roles the invite policy resolved; no invites are sent until phase 6.
 /// </summary>
-public sealed record ReminderCommit(string DedupeKey, ReminderStatus Status, IReadOnlyList<InviteRole> Attendees, string? GraphEventId = null);
+public sealed record ReminderCommit(string DedupeKey, ReminderStatus Status, IReadOnlyList<InviteRole> Attendees, string? GraphEventId = null,
+    IReadOnlyList<InviteRole>? Invited = null);   // Invited: the roles this write really put on a new event. Null when nothing was written now.
 
 /// <summary>What the store knows about a dedupe key. <see cref="IsWritten"/> is false for a shadow row.</summary>
 public sealed record ReminderRecord(string DedupeKey, ReminderStatus Status, string? GraphEventId)

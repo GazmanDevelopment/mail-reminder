@@ -121,10 +121,40 @@ public class OptionsTests
     [Fact]
     public void Invitees_allow_blank_addresses_so_a_role_can_be_left_unconfigured()
     {
-        Options<InviteesOptions>(("Invitees:Spouse:Email", "")).Spouse.Email.ShouldBe("");
-        Options<InviteesOptions>(("Invitees:Work:Email", "")).Work.Email.ShouldBe("");
+        Options<InviteesOptions>(("Invitees:Spouse:Email", ""), ("Invitees:Spouse:Enabled", "false")).Spouse.Email.ShouldBe("");
+        Options<InviteesOptions>(("Invitees:Work:Email", ""), ("Invitees:Work:Enabled", "false")).Work.Email.ShouldBe("");
         // With no work address, missing working hours are not an error.
-        Options<InviteesOptions>(("Invitees:Work:Email", ""), ("Invitees:Work:WorkingHours:Days:0", ""), ("Invitees:Work:WorkingHours:Start", "bad"));
+        Options<InviteesOptions>(("Invitees:Work:Email", ""), ("Invitees:Work:Enabled", "false"), ("Invitees:Work:WorkingHours:Days:0", ""), ("Invitees:Work:WorkingHours:Start", "bad"));
+    }
+
+    [Theory]
+    [InlineData("Invitees:Spouse:Email", "Invitees:Spouse:Enabled")]
+    [InlineData("Invitees:Work:Email", "Invitees:Work:Enabled")]
+    public void A_role_cannot_be_switched_on_without_an_address(string emailKey, string enabledKey)
+    {
+        Should.Throw<OptionsValidationException>(() => Options<InviteesOptions>((emailKey, ""), (enabledKey, "true")));
+        Should.Throw<OptionsValidationException>(() => Options<InviteesOptions>((emailKey, "not-an-address"), (enabledKey, "true")));
+    }
+
+    [Fact]
+    public void Work_with_no_trusted_senders_is_a_clear_startup_error_unless_trust_is_relaxed()
+    {
+        var noneListed = new InviteesOptions { Work = { Enabled = true, Email = "me@work.example", WorkingHours = { Days = ["Mon"] } } };
+        var errors = noneListed.Validate(new System.ComponentModel.DataAnnotations.ValidationContext(noneListed)).Select(r => r.ErrorMessage).ToList();
+        errors.ShouldContain(e => e!.Contains("TrustedSenders"));
+
+        noneListed.Work.TrustedSendersOnly = false;
+        noneListed.Validate(new System.ComponentModel.DataAnnotations.ValidationContext(noneListed)).ShouldBeEmpty();
+    }
+
+    [Fact] public void A_microsoft_account_can_pin_the_server_that_must_have_written_the_verdict() =>
+        Options<AccountsOptions>(("Accounts:Microsoft:0:TrustedAuthservId", "hotmail.com")).Microsoft[0].TrustedAuthservId.ShouldBe("hotmail.com");
+
+    [Fact]
+    public void Invites_are_off_and_senders_must_be_verified_unless_configured_otherwise()
+    {
+        var fresh = new InviteesOptions();
+        (fresh.Spouse.Enabled, fresh.Work.Enabled, fresh.RequireAuthenticatedSender, fresh.Work.TrustedSendersOnly).ShouldBe((false, false, true, true));
     }
 
     [Theory]

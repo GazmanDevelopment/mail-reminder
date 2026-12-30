@@ -83,6 +83,12 @@ public sealed class MicrosoftAccountOptions
     /// <summary>Well-known names (Inbox, Archive, ...), Graph folder ids, or a path of display names such as "Inbox\Receipts".</summary>
     public List<string> Folders { get; set; } = [];
 
+    /// <summary>
+    /// Optional. If set, the topmost Authentication-Results header only counts when it names this authentication server first
+    /// (for example "hotmail.com" on an outlook.com mailbox). Leave it blank for Microsoft 365, whose header has no server name.
+    /// </summary>
+    public string TrustedAuthservId { get; set; } = "";
+
     public const string ConsumersAuthority = "https://login.microsoftonline.com/consumers";
 
     public string Authority => string.IsNullOrWhiteSpace(TenantId) ? ConsumersAuthority : $"https://login.microsoftonline.com/{Guid.Parse(TenantId.Trim()):D}";
@@ -185,6 +191,8 @@ public sealed class ValidationRulesOptions : IValidatableObject
 
 public sealed class SpouseInviteeOptions
 {
+    /// <summary>Off by default. While off, invites are still worked out and recorded for review, but never added to an event.</summary>
+    public bool Enabled { get; set; }
     public string Email { get; set; } = "";
     public List<string> Aliases { get; set; } = [];
     public List<string> AllowedKinds { get; set; } = [];
@@ -221,6 +229,14 @@ public sealed class WorkingHoursOptions
 
 public sealed class WorkInviteeOptions
 {
+    /// <summary>Off by default. Turn this on first, then spouse invites a week later.</summary>
+    public bool Enabled { get; set; }
+
+    /// <summary>
+    /// When true (the default) the sender must be in <c>Invitees.TrustedSenders</c> for the work account to be invited. Without this,
+    /// anyone who can email you could put an event, with a title they chose, on your employer's calendar.
+    /// </summary>
+    public bool TrustedSendersOnly { get; set; } = true;
     public string Email { get; set; } = "";
     public List<string> AllowedKinds { get; set; } = [];
     public WorkingHoursOptions WorkingHours { get; set; } = new();
@@ -230,6 +246,11 @@ public sealed class WorkInviteeOptions
 public sealed class InviteesOptions : IValidatableObject
 {
     public const string SectionName = "Invitees";
+    /// <summary>
+    /// When true (the default) an invite needs the sender's DMARC result to be a pass. Mail whose result is unknown gets, at most, a
+    /// "Suggested: invite ..." note. A failed result never earns anything. Turning this off only lets unknown results through.
+    /// </summary>
+    public bool RequireAuthenticatedSender { get; set; } = true;
     public SpouseInviteeOptions Spouse { get; set; } = new();
     public WorkInviteeOptions Work { get; set; } = new();
     public List<string> TrustedSenders { get; set; } = [];
@@ -240,6 +261,12 @@ public sealed class InviteesOptions : IValidatableObject
             yield return OptionRules.Error("Spouse.Email", "Spouse.Email is not a valid address.");
         if (!string.IsNullOrEmpty(Work.Email) && !OptionRules.IsValidEmail(Work.Email))
             yield return OptionRules.Error("Work.Email", "Work.Email is not a valid address.");
+        if (Spouse.Enabled && !OptionRules.IsValidEmail(Spouse.Email))
+            yield return OptionRules.Error("Spouse.Enabled", "Spouse.Enabled needs a valid Spouse.Email.");
+        if (Work.Enabled && !OptionRules.IsValidEmail(Work.Email))
+            yield return OptionRules.Error("Work.Enabled", "Work.Enabled needs a valid Work.Email.");
+        if (Work.Enabled && Work.TrustedSendersOnly && TrustedSenders.Count == 0)
+            yield return OptionRules.Error("Work.Enabled", "Work.Enabled with Work.TrustedSendersOnly needs at least one entry in Invitees.TrustedSenders, or no work invite can ever happen. Add the senders (for example your dentist's domain) or set Work.TrustedSendersOnly to false.");
         if (!Spouse.TrustedSendersOnly)
             yield return OptionRules.Error("Spouse.TrustedSendersOnly", "Spouse.TrustedSendersOnly must be true: the text route always requires a trusted sender. (AlwaysInviteSenders is a separate, explicit list.)");
         foreach (var k in Spouse.AllowedKinds.Concat(Work.AllowedKinds))

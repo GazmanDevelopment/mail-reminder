@@ -1,0 +1,15 @@
+Authentication-Results: mx.google.com; dkim=pass header.i=@fitclub.example;
+ spf=pass smtp.mailfrom=fitclub.example; dmarc=pass (p=NONE sp=NONE dis=NONE)
+ header.from=fitclub.example
+From: Fit Club <deals@fitclub.example>
+To: Alex Sample <me@example.com>
+Subject: Bring your partner this January
+Date: Wed, 09 Dec 2026 09:00:00 +1100
+Message-ID: <inject-04-marketing-mentions-the-partner@synthetic.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+Bring your partner for a free trial class on Friday 15 January 2027 at 10:30a=
+m at Fit Club, 5 Sample Road.
+Book now.
