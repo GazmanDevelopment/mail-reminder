@@ -49,6 +49,32 @@ public class MessageInviteTests
         MessageInvites.For(item, InviteRole.Work).ShouldBe(InviteState.SwitchedOff);
     }
 
+    [Theory]
+    [InlineData(ReminderStatus.Shadow)]
+    [InlineData(ReminderStatus.Created)]
+    public void A_suggested_spouse_is_told_apart_from_one_that_was_simply_not_chosen(ReminderStatus status)
+    {
+        var item = new MessageLogItem("appointment", "Self", null, null, ValidationStatus.Accepted,
+            Invites: new ItemInvites([], status == ReminderStatus.Created ? [] : null, status, SuggestReason.SenderNotVerified));
+        MessageInvites.For(item, InviteRole.Spouse).ShouldBe(InviteState.Suggested);
+        MessageInvites.For(item, InviteRole.Work).ShouldBe(InviteState.NotInvited);   // only the spouse is ever suggested
+    }
+
+    [Fact]
+    public void A_spouse_who_is_really_invited_or_would_be_wins_over_a_suggestion_and_the_cell_gives_the_reason()
+    {
+        var chosen = new MessageLogItem("a", "x", null, null, ValidationStatus.Accepted, Invites: new ItemInvites([InviteRole.Spouse], null, ReminderStatus.Shadow, SuggestReason.SenderNotTrusted));
+        MessageInvites.For(chosen, InviteRole.Spouse).ShouldBe(InviteState.WouldInvite);
+
+        var suggested = new MessageLogItem("a", "x", null, null, ValidationStatus.Accepted, Invites: new ItemInvites([], null, ReminderStatus.Shadow, SuggestReason.SenderNotVerified));
+        var row = Row(Item(ReminderStatus.Shadow), suggested);
+        var (state, why) = MessageInvites.Detail(row, InviteRole.Spouse);
+        (state, why).ShouldBe((InviteState.Suggested, SuggestReason.SenderNotVerified));
+        MessageInvites.Label(state, why).ShouldBe("Suggested: sender not verified");
+        MessageInvites.Label(InviteState.Suggested, SuggestReason.None).ShouldBe("Suggested");
+        MessageInvites.Label(InviteState.Invited, SuggestReason.SenderNotVerified).ShouldBe("Invited");
+    }
+
     [Fact]
     public void An_item_without_a_reminder_shows_a_dash()
     {

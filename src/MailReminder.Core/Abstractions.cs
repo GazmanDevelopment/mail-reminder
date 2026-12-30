@@ -85,7 +85,8 @@ public sealed record ExtractionRecord(
 /// </summary>
 public sealed record ReminderCommit(string DedupeKey, ReminderStatus Status, IReadOnlyList<InviteRole> Attendees, string? GraphEventId = null,
     IReadOnlyList<InviteRole>? Invited = null,   // Invited: the roles this write really put on a new event. Null when nothing was written now.
-    ItemMatch? Match = null);                    // what later emails are compared with to spot a repeat
+    ItemMatch? Match = null,                     // what later emails are compared with to spot a repeat
+    SuggestReason SuggestWhy = SuggestReason.None);   // why the spouse was only suggested (sender not trusted or not verified), for the web page
 
 /// <summary>What the store knows about a dedupe key. <see cref="IsWritten"/> is false for a shadow row.</summary>
 public sealed record ReminderRecord(string DedupeKey, ReminderStatus Status, string? GraphEventId)

@@ -125,7 +125,20 @@ public class OptionsTests
     [InlineData("Invitees:TrustedSenders:0", "@")]
     [InlineData("Invitees:Spouse:AlwaysInviteSenders:0", "card.example")]   // missing '@'
     [InlineData("Invitees:Spouse:AlwaysInviteSenders:0", "@")]
+    [InlineData("Invitees:AuthExemptSenders:0", "@dentist.example")]       // a domain is never allowed here
+    [InlineData("Invitees:AuthExemptSenders:0", "dentist.example")]
+    [InlineData("Invitees:AuthExemptSenders:0", "<me>")]
+    [InlineData("Invitees:AuthExemptSenders:0", "me@elsewhere.example")]    // valid, but not trusted
     public void Invitees_reject(string key, string value) => Should.Throw<OptionsValidationException>(() => Options<InviteesOptions>((key, value)));
+
+    [Fact]
+    public void The_auth_exempt_list_is_empty_by_default_and_takes_a_trusted_full_address_in_any_case()
+    {
+        Options<InviteesOptions>().AuthExemptSenders.ShouldBeEmpty();
+        Options<InviteesOptions>(("Invitees:AuthExemptSenders:0", "Reception@Dentist.example")).AuthExemptSenders.ShouldBe(["Reception@Dentist.example"]);   // trusted through its domain
+        Options<InviteesOptions>(("Invitees:AuthExemptSenders:0", "joint@bank.example"), ("Invitees:Spouse:AlwaysInviteSenders:0", "joint@bank.example"))
+            .AuthExemptSenders.ShouldBe(["joint@bank.example"]);                                                                                           // or through AlwaysInviteSenders
+    }
 
     [Fact]
     public void Invitees_allow_blank_addresses_so_a_role_can_be_left_unconfigured()

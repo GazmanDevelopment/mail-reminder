@@ -2,7 +2,7 @@
 
 This page takes you from an empty TrueNAS box to a worker polling your mailbox in shadow mode, and then through the later steps: calendar writes (section 8), invites (section 8), Gmail accounts, OCR for scanned PDFs, the daily digest and JSON logs. The worker reads mail and records what it would do. While `Worker.DryRun` is `true` (the default) it writes nothing to any calendar, and no invite goes out until you switch a role on.
 
-**Already running an earlier version (v0.3.0 was the shadow-mode build)?** Skip to section 9a (from v0.3.0), 9b (from v0.7.1), 9c (from v0.8.0), 9d (from v0.8.1), 9e (from v0.8.2), 9f (from v0.9.0) or 9g (from v0.10.0). They list exactly what changed and what to do. This page was first written for v0.3.0 and has been brought up to v0.11.0.
+**Already running an earlier version (v0.3.0 was the shadow-mode build)?** Skip to section 9a (from v0.3.0), 9b (from v0.7.1), 9c (from v0.8.0), 9d (from v0.8.1), 9e (from v0.8.2), 9f (from v0.9.0), 9g (from v0.10.0) or 9h (from v0.11.0). They list exactly what changed and what to do. This page was first written for v0.3.0 and has been brought up to v0.12.0.
 
 What was tested: the same Dockerfile and compose settings (non-root user 568, read-only root filesystem, all capabilities dropped) were run on Docker Desktop for the shadow-mode build, including sign-in, restarts and a mid-cycle kill. The OCR tools added in v0.7.0 (Tesseract and `pdftoppm`) have **not** been run yet: the unit tests use stand-ins for them. Section 6 has a short check that proves they work in your container. The TrueNAS-specific parts below (menu names, app naming) were written from documentation, not from a TrueNAS box, so treat the UI labels as a guide. They change between TrueNAS versions.
 
@@ -17,7 +17,7 @@ What was tested: the same Dockerfile and compose settings (non-root user 568, re
   ```
 
   The reply should list `gemma4:12b-it-q8_0` (or whichever tag you configure). On the Ollama host, `OLLAMA_HOST=0.0.0.0` makes it listen on the LAN, and its firewall should allow the LAN only.
-- [ ] A release tag exists in Git (this page uses `v0.11.0`). You build from a tag, never from `main`.
+- [ ] A release tag exists in Git (this page uses `v0.12.0`). You build from a tag, never from `main`.
 - [ ] You know your pool name. The examples use `tank`. Change the paths if yours differs.
 
 ## 1. Create the dataset
@@ -96,7 +96,8 @@ Create `/mnt/tank/apps/mail-reminder/config/appsettings.json`, for example with 
       "WorkingHours": { "Days": ["Mon", "Tue", "Wed", "Thu", "Fri"], "Start": "08:00", "End": "17:30" },
       "ResponseRequested": false
     },
-    "TrustedSenders": ["@<your dentist's domain>", "@<your GP's domain>"]
+    "TrustedSenders": ["@<your dentist's domain>", "@<your GP's domain>"],
+    "AuthExemptSenders": []
   },
   "Alerts": { "NtfyUrl": "", "Topic": "", "DigestEnabled": true, "DigestTime": "07:30" },
   "Retention": { "ExtractionDays": 90, "MessageLogDays": 365, "MessageDetailDays": 30 },
@@ -110,6 +111,7 @@ Notes:
 - The `Calendar` options after `AccountId`, and the `Retention` and `Web` sections, are shown with their defaults so you can see them and change them. You can delete any of those lines to get the same default. `AppointmentReminderMinutes`, `ShortNoticeReminderMinutes` and `DefaultAppointmentMinutes` are explained under "Appointment length and reminder" below, `DuplicateWindowMinutes` and `CheckCalendarForDuplicates` under "Repeats and duplicates", `MessageDetailDays` under "What the app keeps, and for how long", and `Web` in section 7a (it stays off until you turn it on).
 - Leave both `Enabled` switches `false` while you are only watching. Even with `DryRun` off, no invite goes out until a role's `Enabled` is `true`. Turning one on needs that role's address.
 - `TrustedSenders` and `AlwaysInviteSenders` entries are either `@domain` (that exact domain) or a full address.
+- `AuthExemptSenders` (empty by default) lists **full addresses only**, never a domain, whose DMARC result may be *unknown* and still count as verified. It exists for mail you send to yourself, which usually carries no DMARC result, so a flag like "Invite ..." in it would otherwise only ever be a suggestion. Example: `"AuthExemptSenders": ["you@yourdomain.example"]`. It never lets through a result that *failed*, the address must also be trusted (in `TrustedSenders`, by address or domain, or in `Spouse.AlwaysInviteSenders`) or the app will not start, and everything else in the table below still applies. The risk to weigh: "unknown" is not only "I sent it to myself". It is also what a forged email using your address gets when your domain publishes no DMARC policy (the receiving server reports `dmarc=none`), or when the result could not be read (a temporary DNS error, or the app failing to fetch the message headers). So first check that your domain has a DMARC record (`p=quarantine` or `p=reject`), which makes forged mail fail or never arrive, and keep the list to the one or two addresses that need it. Each time the exemption is what let an invite through, the log says "the sender is on AuthExemptSenders and its authentication result was unknown" (the message id only, no address), so you can check it against what you sent. The page and `test-extract` still show "Suggested" or "why not" for any sender not listed.
 - `TrustedAuthservId` (optional, per Microsoft account, for example `hotmail.com`) makes only a topmost `Authentication-Results` header written by that server count as the sender verdict. Leave it out unless you know your mailbox host's name.
 - The settings are checked when the app starts. A mistake stops it with a clear message in the logs, and the container then restarts and fails again. Read the logs (section 6) rather than guessing.
 - Storage paths already default to `/data`, `/keys` and `/secrets`, which match the compose file, so don't set them.
@@ -141,7 +143,7 @@ Works if the NAS can fetch the repository without credentials, which means a pub
 
 ```
 build:
-  context: https://github.com/<your-github-user>/mail-reminder.git#v0.11.0
+  context: https://github.com/<your-github-user>/mail-reminder.git#v0.12.0
   dockerfile: deploy/Dockerfile
 ```
 
@@ -153,8 +155,8 @@ For a private repository, use a read-only credential made for this one job: a **
 
 ```
 cd /mnt/tank/apps/mail-reminder
-sudo git clone --branch v0.11.0 --depth 1 https://github.com/<your-github-user>/mail-reminder.git src
-sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.11.0 src
+sudo git clone --branch v0.12.0 --depth 1 https://github.com/<your-github-user>/mail-reminder.git src
+sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.12.0 src
 ```
 
 If you cloned with a token in the URL, remove it from the stored remote straight away:
@@ -174,7 +176,7 @@ The first build downloads the .NET images and, since v0.7.0, installs Tesseract 
    ```yaml
    services:
      mail-reminder:
-       image: mail-reminder:0.11.0
+       image: mail-reminder:0.12.0
        container_name: mail-reminder
        restart: unless-stopped
        user: "568:568"
@@ -271,6 +273,8 @@ sudo docker exec mail-reminder dotnet /app/cli/MailReminder.Cli.dll test-extract
 sudo rm /mnt/tank/apps/mail-reminder/data/scan.msg
 ```
 
+The command also prints, for each item, `invites:` (who would be invited), `suggested:` (the spouse as a note only, and why) and one `why not:` line for each reason nobody else was invited (for example, the sender is not trusted, the sender's authentication result is unknown, the model did not ask for her, the evidence it quoted is not in the email, or the appointment is outside working hours). The top of the output has `Sender check:` and `Trusted sender:` lines. A `.msg` file carries no authentication header, so its sender check is always "unknown"; the command reads the settings file you point it at, so give it the NAS one (`--config`, as above) to see what the worker would do.
+
 `attachments with text: 1` in the output means the scan was read, and the `Items:` lines show what the model found. `0` with a PDF that has no text layer means OCR is not working: check the logs for `OCR is on but ... is not installed` or an OCR exit code. The PDF must be a real attachment, not pasted into the body of the email. Tesseract here is English only, and a blurry photo reads worse than a clean scan.
 
 **Check the alerts and the digest** (only if you set `NtfyUrl`). From the NAS shell, `curl -d "test" <NtfyUrl>/<Topic>` (add `-H "Authorization: Bearer <token>"` if you use a token) should arrive on your phone. If it does not, the app's alerts will not either. The first digest arrives on the first cycle after `DigestTime`, so if you start the app after 07:30 you get one at once. The log line is `Daily digest sent for yyyy-MM-dd`; a refused one logs `ntfy returned HTTP <status>` and is retried the next cycle.
@@ -304,7 +308,7 @@ A small page on your home network that lists the emails the app has processed, n
 
 **What it shows.** For each email: when it arrived (dd/mm/yyyy, Sydney time), the account, the sender (name and address), the subject, a status (event created, no bill or appointment found, skipped, held for review, shadow mode, failed), what the app found (counterparty, amount, date, and "(repeat: already handled)" when it is the same thing as an earlier email or a calendar entry), **Work** and **Spouse** columns (whether that person is invited), an "Archive?" column, and an "Open email" link to the message in Outlook or Gmail. The advice has three values: **Safe to archive** (the app made an event from everything it found, or the email was a native calendar invite that Outlook handles itself), **Glance first: nothing found** (the app found no bill or appointment in it, or never read it because the filters skipped it, so archive it only if you can see it is not one), and **Keep for now** (something is waiting on you, it failed, or it was processed in shadow mode, where no event exists yet). The advice is only advice: the page cannot touch your mail. The sender and subject come straight from the email, so anyone who can see the page can read them: keep it on your home network. It never shows email text, and the Gmail "Open email" link does contain your own Gmail address. The page lists only the last 30 days (`Retention.MessageDetailDays`): after that the app removes the subject and sender, and the entry drops off the page. Emails processed before v0.9.0 never had a subject or sender saved, so they show the sender's domain or "not recorded". Above the list is a filter form: a From/To date range (7 days by default), **Status** (event created, shadow mode, nothing found or skipped, needs you, failed), **Account** (shown when you have more than one), **Others invited** (anyone, work or spouse), **Sender contains** (matches the name, the address or the domain) and **Subject contains**. All of them have to match. The text boxes are plain "contains" searches that ignore capitals, so `%` and `_` are just characters, and they are cut to 100 characters. The filtered address can be bookmarked, and the page links keep the filters. Sender and subject search only the days still kept (`Retention.MessageDetailDays`), and rows from before v0.9.0 match on the sender's domain only. "Clear filters" appears while any filter is on.
 
-**The Work and Spouse columns.** They say whether each of the two people you can invite is on the event made from that email (it is shown by role only, never an address; the addresses come from your settings file). **Invited**: the event was created with them on it. **Would invite**: you are in shadow mode, so nothing has been sent, but the app would invite them once it writes events, because their `Invitees` option is on. **Switched off**: the app chose that person, but their `Invitees` option (`Enabled`) is off in your settings, so a real event has no invite for them, and going live would not add one (the event still gets a "Suggested: invite ..." note for the spouse). The page reads the current settings for this, so it changes the next time the app starts with a different setting. **No**: the app did not choose them. **Not recorded**: an event exists but who was invited was not saved (it was already in the calendar when the app looked, or it was written by an older version). **-**: there is no event for the email (nothing found, held for review, or a repeat of something already handled). If an email made several events, the column shows the strongest answer. When a second email repeats something already handled, the invite details belong to the email that made the reminder, so the later email shows "-". The **Others invited** filter finds emails where that person is invited or would be: the "Invited" and "Would invite" rows only.
+**The Work and Spouse columns.** They say whether each of the two people you can invite is on the event made from that email (it is shown by role only, never an address; the addresses come from your settings file). **Invited**: the event was created with them on it. **Would invite**: you are in shadow mode, so nothing has been sent, but the app would invite them once it writes events, because their `Invitees` option is on. **Switched off**: the app chose that person, but their `Invitees` option (`Enabled`) is off in your settings, so a real event has no invite for them, and going live would not add one (the event still gets a "Suggested: invite ..." note for the spouse). The page reads the current settings for this, so it changes the next time the app starts with a different setting. **No**: the app did not choose them. **Suggested: sender not verified** (spouse only; also "sender not trusted" or "sender not trusted or verified"): the email asked for her to be invited, but the sender was not on `Invitees.TrustedSenders`, or the sender's DMARC result was not a pass (an unknown result counts as not passed), so the app only put a "Suggested: invite ..." note on the event and invited nobody. A message you send to yourself often has no DMARC result, so it lands here. **Not recorded**: an event exists but who was invited was not saved (it was already in the calendar when the app looked, or it was written by an older version). **-**: there is no event for the email (nothing found, held for review, or a repeat of something already handled). If an email made several events, the column shows the strongest answer. When a second email repeats something already handled, the invite details belong to the email that made the reminder, so the later email shows "-". The **Others invited** filter finds emails where that person is invited or would be: the "Invited" and "Would invite" rows only.
 
 **Turn it on**
 
@@ -389,19 +393,19 @@ What has to be true before anyone is invited, all at once:
 | Rule | Spouse | Work |
 | --- | --- | --- |
 | The item is Accepted (not held for review) | yes | yes |
-| The sender's DMARC result is a pass (`RequireAuthenticatedSender`) | yes | yes |
+| The sender's DMARC result is a pass (`RequireAuthenticatedSender`), or unknown for an address in `AuthExemptSenders` | yes | yes |
 | The sender is in `TrustedSenders` (text route), or in `Spouse.AlwaysInviteSenders` (rule route) | yes | `TrustedSendersOnly`, default yes |
 | The email asks for the partner, and the model's quoted words are in the email | text route only | no |
 | The kind is allowed | yes | appointment only |
 | The appointment overlaps your working hours on a working day | no | yes |
 | The role's `Enabled` is `true` | yes | yes |
 
-An unknown DMARC result gives at most a "Suggested: invite ..." note in the event. A failed one gives nothing.
+An unknown DMARC result gives at most a "Suggested: invite ..." note in the event, unless the sender's exact address is in `AuthExemptSenders`. A failed one gives nothing, whoever sent it.
 
 ## 9. Upgrading and rolling back
 
 1. Take a ZFS snapshot of `tank/apps/mail-reminder`. Database changes are forward-only.
-2. Option B: `git -C src fetch --tags`, `git -C src checkout <new tag>`, then build with a new tag, for example `-t mail-reminder:0.11.0`. Option A: change the tag in the `context:` line.
+2. Option B: `git -C src fetch --tags`, `git -C src checkout <new tag>`, then build with a new tag, for example `-t mail-reminder:0.12.0`. Option A: change the tag in the `context:` line.
 3. Edit the app's YAML: change the `image:` tag (and the build `context:` tag for Option A), then save to redeploy.
 4. Roll back by pointing the YAML at the previous tag. If the new version changed the database, roll back from the snapshot instead. The database is upgraded when the new version starts, so a rollback across versions should restore the snapshot rather than just point at the old image.
 
@@ -441,8 +445,8 @@ What changed since v0.3.0, in one list:
 v0.8.0 adds the optional processed-mail web page (section 7a). Nothing switches on by itself: after the upgrade the app behaves exactly as before and nothing listens on port 8088.
 
 1. **Snapshot** `tank/apps/mail-reminder`.
-2. **Build `v0.11.0`** (Option B: `fetch --tags`, `checkout v0.11.0`, then `sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.11.0 src` from `/mnt/tank/apps/mail-reminder`). The image is now based on Microsoft's ASP.NET Core image (a little bigger than before), so the first build pulls it and needs internet. This is required even if you never use the page.
-3. **Edit the app's YAML:** change `image:` to `mail-reminder:0.11.0` (and the build `context:` tag for Option A), and add under the service:
+2. **Build `v0.12.0`** (Option B: `fetch --tags`, `checkout v0.12.0`, then `sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.12.0 src` from `/mnt/tank/apps/mail-reminder`). The image is now based on Microsoft's ASP.NET Core image (a little bigger than before), so the first build pulls it and needs internet. This is required even if you never use the page.
+3. **Edit the app's YAML:** change `image:` to `mail-reminder:0.12.0` (and the build `context:` tag for Option A), and add under the service:
 
    ```yaml
    ports:
@@ -456,7 +460,7 @@ v0.8.0 adds the optional processed-mail web page (section 7a). Nothing switches 
 
 v0.8.1 changes two defaults and adds two settings (see "Appointment length and reminder" in section 2). Appointments with a start but no end time now last 30 minutes (was 60), and appointment reminders fire 1 week before (was 1 day).
 
-1. **Snapshot** `tank/apps/mail-reminder`, then build the newest tag (`v0.11.0` or later) and change the YAML `image:` (and the Option A `context:` tag) as in 9b. No other YAML change.
+1. **Snapshot** `tank/apps/mail-reminder`, then build the newest tag (`v0.12.0` or later) and change the YAML `image:` (and the Option A `context:` tag) as in 9b. No other YAML change.
 2. **Settings file:** if it sets `AppointmentReminderMinutes` itself (for example `1440`), that value still wins. Remove it to get the new one-week default.
 3. **Database:** unchanged.
 4. **Check the log** for one clean `Cycle done`. Events already in the calendar keep their old length and reminder.
@@ -495,6 +499,15 @@ v0.11.0 adds **Work** and **Spouse** columns to the web page, showing whether ea
 1. **Snapshot** `tank/apps/mail-reminder`, then build `v0.11.0` and change the YAML `image:` (and the Option A `context:` tag) as in 9b. No other YAML change.
 2. **Settings file and database:** nothing to do. There is no new setting. The first start adds one small index to the database automatically (the app was already saving who it chose to invite and who it did).
 3. **Check the log** for one clean `Cycle done`, then reload the page.
+
+### 9h. Upgrading from v0.11.0 to v0.12.0
+
+v0.12.0 explains invites. The Spouse column can read **Suggested: sender not verified** (or "not trusted"), `test-extract` prints why nobody was invited, and a new optional setting, `Invitees.AuthExemptSenders`, lets mail you send to yourself count as verified (see "Invitees" in section 2).
+
+1. **Snapshot** `tank/apps/mail-reminder`, then build `v0.12.0` and change the YAML `image:` (and the Option A `context:` tag) as in 9b. No other YAML change.
+2. **Settings file:** nothing is required. To let a flag in mail you send to yourself work, add your exact address, for example `"AuthExemptSenders": ["you@yourdomain.example"]` under `Invitees` (a domain is refused, and the address must also be trusted). Read the risk note in section 2 first.
+3. **Database:** one small column is added automatically on the first start. Reminders made before the upgrade have no saved reason, so only new emails show "Suggested".
+4. **Check the log** for one clean `Cycle done`, then reload the page.
 
 ## 10. Backup
 

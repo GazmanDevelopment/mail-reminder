@@ -353,3 +353,208 @@ public class InvitePolicyTests
     [Fact]
     public void Evidence_const_is_in_the_test_body() => Body.ShouldContain("partner Sam");
 }
+
+public class InviteExplanationTests
+{
+    private const string Body = "Your appointment is booked. Please bring your partner Sam along.";
+    private static readonly DateTime Saturday = new(2027, 1, 16, 10, 30, 0);   // not a working day, so work has its own reason
+
+    private static MailItem From(string address, bool? verified = true) => Mail(Body, "Appointment", address, "Bright Dental") with { SenderAuthenticated = verified };
+    private static ValidatedItem Item(bool invite = true, string? evidence = "partner Sam") => ValidAppt(Saturday, null, invite, evidence, ValidationStatus.Accepted);
+    private static string[] Why(InviteDecision d) => [.. d.Reasons];
+
+    [Fact]
+    public void An_unverified_sender_that_is_trusted_is_suggested_with_the_reason_not_verified()
+    {
+        var d = Policy().Decide(Item(), From("reception@dentist.example", verified: null));
+        d.Attendees.ShouldBeEmpty();
+        d.SuggestSpouse.ShouldBeTrue();
+        d.SuggestWhy.ShouldBe(SuggestReason.SenderNotVerified);
+        Why(d).ShouldContain(w => w.StartsWith("Spouse:") && w.Contains("authentication result is unknown"));
+    }
+
+    [Fact]
+    public void An_untrusted_but_verified_sender_is_suggested_with_the_reason_not_trusted()
+    {
+        var d = Policy().Decide(Item(), From("noreply@unknown.example"));
+        d.SuggestWhy.ShouldBe(SuggestReason.SenderNotTrusted);
+        Why(d).ShouldContain(w => w.Contains("not on Invitees.TrustedSenders"));
+    }
+
+    private const string Me = "me@dentist.example";   // a trusted sender (its domain is on the sample's TrustedSenders)
+
+    [Fact]
+    public void An_exempt_address_with_an_unknown_result_counts_as_verified_and_the_spouse_is_invited()
+    {
+        var d = Policy(("Invitees:AuthExemptSenders:0", Me)).Decide(Item(), From(Me, verified: null));
+        d.Attendees.Select(a => a.Role).ShouldBe([InviteRole.Spouse]);
+        d.SuggestSpouse.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void The_same_unknown_result_from_the_same_domain_but_another_address_is_still_only_a_suggestion()
+    {
+        var d = Policy(("Invitees:AuthExemptSenders:0", Me)).Decide(Item(), From("someone.else@dentist.example", verified: null));
+        d.Attendees.ShouldBeEmpty();
+        d.SuggestWhy.ShouldBe(SuggestReason.SenderNotVerified);
+    }
+
+    [Fact]
+    public void An_exempt_address_is_matched_exactly_ignoring_case_and_never_as_a_domain()
+    {
+        var p = Policy(("Invitees:AuthExemptSenders:0", "ME@Dentist.Example"));
+        p.Decide(Item(), From("Me@dentist.example", verified: null)).Attendees.ShouldNotBeEmpty();
+        SenderTrust.IsExactAddress("anyone@dentist.example", ["@dentist.example"]).ShouldBeFalse();   // a domain entry never matches here
+        SenderTrust.IsExactAddress(null, [Me]).ShouldBeFalse();
+        SenderTrust.IsExactAddress("", [Me]).ShouldBeFalse();
+        SenderTrust.IsExactAddress("a@b.example, " + Me, [Me]).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void A_failed_check_is_refused_even_for_an_exempt_address()
+    {
+        var d = Policy(("Invitees:AuthExemptSenders:0", Me)).Decide(Item(), From(Me, verified: false));
+        d.Attendees.ShouldBeEmpty();
+        d.SuggestSpouse.ShouldBeFalse();
+        Why(d).ShouldContain(w => w.Contains("FAILED"));
+    }
+
+    [Fact]
+    public void Exemption_removes_only_the_authentication_check_so_an_untrusted_exempt_address_is_still_not_trusted()
+    {
+        // Built directly: the options validator would stop the real app from starting with this list.
+        var options = new InviteesOptions
+        {
+            Spouse = new SpouseInviteeOptions { Enabled = true, Email = "partner@example.com", AllowedKinds = ["appointment"] },
+            AuthExemptSenders = ["noreply@unknown.example"],
+        };
+        var policy = new InvitePolicy(Microsoft.Extensions.Options.Options.Create(options), Microsoft.Extensions.Options.Options.Create(new CalendarOptions()));
+        var d = policy.Decide(Item(), From("noreply@unknown.example", verified: null));
+        d.Attendees.ShouldBeEmpty();
+        d.SuggestWhy.ShouldBe(SuggestReason.SenderNotTrusted);   // not "not verified": the check was waived, the trust was not
+    }
+
+    [Fact]
+    public void Exemption_also_lets_the_work_invite_through_for_an_unknown_result()
+    {
+        var friday = ValidAppt(new DateTime(2027, 1, 15, 10, 30, 0), null, false, null, ValidationStatus.Accepted);
+        var p = Policy(("Invitees:AuthExemptSenders:0", Me));
+        p.Decide(friday, From(Me, verified: null)).Attendees.Select(a => a.Role).ShouldBe([InviteRole.Work]);
+        Policy().Decide(friday, From(Me, verified: null)).Attendees.ShouldBeEmpty();   // without the exemption, no
+    }
+
+    [Theory]
+    [InlineData(null, true)]     // unknown + exempt: the exemption is what let the invite through
+    [InlineData(true, false)]    // already verified: the exemption did not matter
+    public void The_decision_says_when_the_exemption_was_what_let_an_invite_through(bool? verified, bool used)
+    {
+        var d = Policy(("Invitees:AuthExemptSenders:0", Me)).Decide(Item(), From(Me, verified));
+        d.Attendees.ShouldNotBeEmpty();
+        d.UsedAuthExemption.ShouldBe(used);
+    }
+
+    [Fact]
+    public void Nothing_is_flagged_when_no_one_was_invited_or_the_sender_is_not_exempt()
+    {
+        Policy().Decide(Item(), From(Me, verified: null)).UsedAuthExemption.ShouldBeFalse();
+        Policy(("Invitees:AuthExemptSenders:0", Me)).Decide(Item(invite: false), From(Me, verified: null)).UsedAuthExemption.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void A_blank_or_missing_exempt_entry_is_a_validation_error_not_a_crash()
+    {
+        foreach (var entry in new string?[] { null, "", "   " })
+        {
+            var o = new InviteesOptions { AuthExemptSenders = [entry!] };
+            var errors = o.Validate(new System.ComponentModel.DataAnnotations.ValidationContext(o)).ToList();
+            errors.ShouldContain(e => e.ErrorMessage!.Contains("AuthExemptSenders"));
+        }
+    }
+
+    [Fact]
+    public void The_reason_text_points_at_the_setting_for_an_unknown_result()
+    {
+        var d = Policy().Decide(Item(), From(Me, verified: null));
+        Why(d).ShouldContain(w => w.Contains("AuthExemptSenders"));
+    }
+
+    [Fact]
+    public void An_untrusted_and_unverified_sender_gets_both_reasons()
+    {
+        var d = Policy().Decide(Item(), From("noreply@unknown.example", verified: null));
+        d.SuggestWhy.ShouldBe(SuggestReason.SenderNotTrusted | SuggestReason.SenderNotVerified);
+        SuggestReasons.Text(d.SuggestWhy).ShouldBe("sender not trusted or verified");
+    }
+
+    [Fact]
+    public void An_always_invite_sender_that_is_unverified_is_suggested_and_says_so()
+    {
+        var p = Policy(("Invitees:Spouse:AlwaysInviteSenders:0", "joint@bank.example"));
+        var d = p.Decide(ValidBill(), From("joint@bank.example", verified: null));
+        d.SuggestWhy.ShouldBe(SuggestReason.SenderNotVerified);
+        Why(d).ShouldContain(w => w.Contains("AlwaysInviteSenders"));
+    }
+
+    [Fact]
+    public void A_successful_invite_has_no_spouse_reason_and_no_suggestion()
+    {
+        var d = Policy().Decide(Item(), From("reception@dentist.example"));
+        d.Attendees.Select(a => a.Role).ShouldBe([InviteRole.Spouse]);
+        d.SuggestSpouse.ShouldBeFalse();
+        d.SuggestWhy.ShouldBe(SuggestReason.None);
+        Why(d).ShouldNotContain(w => w.StartsWith("Spouse:"));
+    }
+
+    [Fact]
+    public void Each_other_refusal_names_its_own_cause_and_is_not_a_suggestion()
+    {
+        var m = From("reception@dentist.example");
+        Why(Policy().Decide(Item(invite: false), m)).ShouldContain(w => w.Contains("did not ask for her"));
+        Why(Policy().Decide(Item(evidence: "my wife"), m)).ShouldContain(w => w.Contains("evidence it quoted was not found"));
+        Why(Policy(("Invitees:Spouse:AllowedKinds:0", "bill")).Decide(Item(), m)).ShouldContain(w => w.Contains("AllowedKinds"));
+        Why(Policy(("Invitees:Spouse:Email", ""), ("Invitees:Spouse:Enabled", "false")).Decide(Item(), m)).ShouldContain(w => w.Contains("Spouse.Email is not set"));
+        Policy().Decide(Item(invite: false), m).SuggestSpouse.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void A_failed_sender_check_or_an_unaccepted_item_invites_nothing_and_says_why()
+    {
+        var failed = Policy().Decide(Item(), From("reception@dentist.example", verified: false));
+        failed.Attendees.ShouldBeEmpty();
+        failed.SuggestSpouse.ShouldBeFalse();
+        Why(failed).ShouldContain(w => w.Contains("FAILED"));
+
+        var review = Policy().Decide(ValidAppt(Saturday, null, true, "partner Sam", ValidationStatus.Review), From("reception@dentist.example"));
+        Why(review).ShouldContain(w => w.Contains("not accepted"));
+    }
+
+    [Fact]
+    public void Work_says_when_the_appointment_is_outside_working_hours()
+    {
+        var d = Policy(("Invitees:Work:Email", "me@work.example"), ("Invitees:TrustedSenders:0", "@dentist.example")).Decide(Item(), From("reception@dentist.example"));
+        Why(d).ShouldContain(w => w.StartsWith("Work:") && w.Contains("outside working hours"));
+    }
+
+    [Fact]
+    public void The_reasons_never_contain_anything_from_the_email()
+    {
+        var d = Policy().Decide(Item(), From("noreply@unknown.example", verified: null));
+        foreach (var w in Why(d))
+        {
+            w.ShouldNotContain("unknown.example");   // the sender address
+            w.ShouldNotContain("Sam");               // the model's evidence
+            w.ShouldNotContain("Bright Dental");     // the sender name
+        }
+    }
+
+    [Theory]
+    [InlineData(null, SuggestReason.None)]
+    [InlineData(0L, SuggestReason.None)]
+    [InlineData(1L, SuggestReason.SenderNotTrusted)]
+    [InlineData(2L, SuggestReason.SenderNotVerified)]
+    [InlineData(3L, SuggestReason.SenderNotTrusted | SuggestReason.SenderNotVerified)]
+    [InlineData(4L, SuggestReason.None)]     // an unknown bit means nothing
+    [InlineData(-1L, SuggestReason.SenderNotTrusted | SuggestReason.SenderNotVerified)]
+    public void A_stored_reason_is_read_back_defensively(long? stored, SuggestReason expected) =>
+        SuggestReasons.FromStored(stored).ShouldBe(expected);
+}

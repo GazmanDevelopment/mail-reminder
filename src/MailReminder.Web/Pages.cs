@@ -81,7 +81,7 @@ public static class Pages
         .filters label{margin:0}
         .filters .f input[type=text]{width:15em;max-width:100%}
         .inv{white-space:nowrap;font-weight:700}
-        .inv.Invited{color:var(--green)}.inv.WouldInvite{color:#2f4a57}.inv.SwitchedOff{color:#7a4b00}
+        .inv.Invited{color:var(--green)}.inv.WouldInvite{color:#2f4a57}.inv.SwitchedOff,.inv.Suggested{color:#7a4b00}
         .inv.NotInvited,.inv.None,.inv.Unknown{color:var(--muted);font-weight:400}
         .muted{color:var(--muted);font-size:14px}.err{color:#7f1d1d;font-weight:700;margin:8px 0}
         .login{max-width:360px;margin:10vh auto 0;padding:22px}
@@ -117,7 +117,7 @@ public static class Pages
         var filtered = v.Filter is { IsEmpty: false };
         sb.Append($"<p class=\"muted\">{v.Total.ToString(CultureInfo.InvariantCulture)} email{(v.Total == 1 ? "" : "s")} received {Fmt(v.From)} to {Fmt(v.To)}{(filtered ? ", matching your filters" : "")}. ")
           .Append("\"Safe to archive\": the app made an event from everything it found. \"Glance first\": it found nothing in the email, so archive it only if it is not a bill or appointment. \"Keep for now\": something is waiting on you, or no event exists yet. This is advice only: the page cannot change your mail.")
-          .Append("</p><p class=\"muted\">Work and Spouse: \"Invited\" means the event was created with that person on it; \"Would invite\" means shadow mode, so nothing has been sent yet; \"Switched off\" means the app chose that person but their invite option is off in your settings; \"Not recorded\" means an event exists but who was invited was not saved; \"-\" means there is no event.")
+          .Append("</p><p class=\"muted\">Work and Spouse: \"Invited\" means the event was created with that person on it; \"Would invite\" means shadow mode, so nothing has been sent yet; \"Switched off\" means the app chose that person but their invite option is off in your settings; \"Suggested\" (spouse only) means the email asked for her but the sender was not trusted or not verified, so the event only carries a \"Suggested: invite ...\" note; \"Not recorded\" means an event exists but who was invited was not saved; \"-\" means there is no event.")
           .Append("</p>");
         if (v.DetailDays > 0)
             sb.Append($"<p class=\"muted\">The page lists the last {v.DetailDays.ToString(CultureInfo.InvariantCulture)} days: subjects and senders are removed after that.</p>");
@@ -154,8 +154,8 @@ public static class Pages
             if (item.IsRepeat) sb.Append(" <span class=\"muted\">(repeat: already handled)</span>");
             sb.Append("</div>");
         }
-        sb.Append("</td><td>").Append(InviteCell(MessageInvites.For(row, InviteRole.Work, v.Switches)))
-          .Append("</td><td>").Append(InviteCell(MessageInvites.For(row, InviteRole.Spouse, v.Switches)))
+        sb.Append("</td><td>").Append(InviteCell(MessageInvites.Detail(row, InviteRole.Work, v.Switches)))
+          .Append("</td><td>").Append(InviteCell(MessageInvites.Detail(row, InviteRole.Spouse, v.Switches)))
           .Append("</td><td>").Append(advice switch
           {
               ArchiveAdvice.Safe => "<span class=\"yes\">Safe to archive</span>",
@@ -166,8 +166,8 @@ public static class Pages
         sb.Append("</td></tr>");
     }
 
-    private static string InviteCell(InviteState state) =>
-        $"<span class=\"inv {state}\">{Enc(MessageInvites.Label(state))}</span>";
+    private static string InviteCell((InviteState State, SuggestReason Why) d) =>
+        $"<span class=\"inv {d.State}\">{Enc(MessageInvites.Label(d.State, d.Why))}</span>";
 
     private static void AppendPager(StringBuilder sb, MessagesView v)
     {

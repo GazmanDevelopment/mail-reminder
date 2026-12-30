@@ -564,6 +564,20 @@ public class WebAppTests
     }
 
     [Fact]
+    public async Task A_suggested_spouse_shows_as_suggested_with_the_reason_and_is_not_counted_as_invited()
+    {
+        await using var h = await WebHarness.StartAsync();
+        h.Reader.Rows.Add(WebHarness.Row("self", MessageOutcome.Shadow,
+            items: new MessageLogItem("appointment", "Self", null, null, ValidationStatus.Accepted,
+                Invites: new ItemInvites([], null, ReminderStatus.Shadow, SuggestReason.SenderNotVerified))));
+        var html = await (await h.GetAsync("/", await h.SignInAsync())).Content.ReadAsStringAsync();
+
+        html.ShouldContain("<span class=\"inv Suggested\">Suggested: sender not verified</span>");
+        html.ShouldContain("<span class=\"inv NotInvited\">No</span></td><td><span class=\"inv Suggested\">");   // work No, then spouse Suggested
+        html.ShouldContain("\"Suggested\" (spouse only) means the email asked for her");
+    }
+
+    [Fact]
     public async Task The_invite_filter_reaches_the_reader_shows_in_the_form_and_survives_paging()
     {
         await using var h = await WebHarness.StartAsync();

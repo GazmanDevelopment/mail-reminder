@@ -290,6 +290,14 @@ public sealed class InviteesOptions : IValidatableObject
     public WorkInviteeOptions Work { get; set; } = new();
     public List<string> TrustedSenders { get; set; } = [];
 
+    /// <summary>
+    /// Exact sender addresses (never a domain) whose authentication result may be UNKNOWN and still count as verified, for mail you send
+    /// to yourself, which usually carries no DMARC result. It never lets through a result that FAILED, and an address here must also be
+    /// trusted (in <see cref="TrustedSenders"/> or Spouse.AlwaysInviteSenders), because it removes only the authentication check.
+    /// The risk to weigh: an unknown result is also what a forged email from a domain with no DMARC record gets.
+    /// </summary>
+    public List<string> AuthExemptSenders { get; set; } = [];
+
     public IEnumerable<ValidationResult> Validate(ValidationContext context)
     {
         if (!string.IsNullOrEmpty(Spouse.Email) && !OptionRules.IsValidEmail(Spouse.Email))
@@ -316,6 +324,14 @@ public sealed class InviteesOptions : IValidatableObject
         foreach (var t in Spouse.AlwaysInviteSenders)
             if (!IsValidTrustedEntry(t))
                 yield return OptionRules.Error("Spouse.AlwaysInviteSenders", $"AlwaysInviteSenders entry '{t}' must be '@domain' or a full address.");
+        foreach (var entry in AuthExemptSenders)
+        {
+            var t = entry ?? "";
+            if (!OptionRules.IsValidEmail(t.Trim()))
+                yield return OptionRules.Error(nameof(AuthExemptSenders), $"AuthExemptSenders entry '{t}' must be a full email address. A domain is not allowed here: it would let a forged email from anyone on that domain skip the authentication check.");
+            else if (!SenderTrust.IsTrusted(t, TrustedSenders) && !SenderTrust.IsTrusted(t, Spouse.AlwaysInviteSenders))
+                yield return OptionRules.Error(nameof(AuthExemptSenders), $"AuthExemptSenders entry '{t}' is not trusted. Add it (or its domain) to TrustedSenders, or to Spouse.AlwaysInviteSenders: this list only removes the authentication check.");
+        }
 
         // Working hours only matter once a work address is configured.
         if (string.IsNullOrEmpty(Work.Email)) yield break;

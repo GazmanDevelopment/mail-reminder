@@ -131,7 +131,9 @@ public sealed class MailPipeline(
                 // A role that is resolved but switched off turns into the "Suggested: invite ..." note, so the owner can add them by hand.
                 var spouseResolvedButOff = decision.Attendees.Any(a => a.Role == InviteRole.Spouse) && !IsEnabled(InviteRole.Spouse);
                 var effective = state.DryRun ? decision
-                    : new InviteDecision(decision.Attendees.Where(a => IsEnabled(a.Role)).ToList(), decision.SuggestSpouse || spouseResolvedButOff);
+                    : new InviteDecision(decision.Attendees.Where(a => IsEnabled(a.Role)).ToList(), decision.SuggestSpouse || spouseResolvedButOff, decision.SuggestWhy);
+                if (decision.UsedAuthExemption)
+                    log.LogInformation("Message {Account}/{Id}: the sender is on AuthExemptSenders and its authentication result was unknown, so it was accepted as verified", mail.AccountId, id);
                 var evt = eventBuilder.Build(validated, mail, effective);   // built in shadow mode too, so a bad item surfaces now
 
                 string? eventId = null;
@@ -183,7 +185,7 @@ public sealed class MailPipeline(
                 var status = !accepted ? ReminderStatus.Review : state.DryRun ? ReminderStatus.Shadow : ReminderStatus.Created;
                 if (similar is null)
                 {
-                    reminder = new ReminderCommit(evt.DedupeKey, status, roles, eventId, invited, match);
+                    reminder = new ReminderCommit(evt.DedupeKey, status, roles, eventId, invited, match, accepted ? decision.SuggestWhy : SuggestReason.None);
                     if (accepted && !seenInThisMessage.Any(s => s.Key == evt.DedupeKey)) seenInThisMessage.Add((evt.DedupeKey, match, eventId));
                 }
                 if (accepted) written = true; else review = true;

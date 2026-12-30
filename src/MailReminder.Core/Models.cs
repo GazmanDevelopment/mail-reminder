@@ -58,9 +58,34 @@ public sealed record ValidationOutcome(
 
 public sealed record Attendee(InviteRole Role);
 
-public sealed record InviteDecision(IReadOnlyList<Attendee> Attendees, bool SuggestSpouse)
+/// <summary>Why the spouse was only suggested (a "Suggested: invite ..." note) and not invited. Saved with the reminder so the web page can say.</summary>
+[Flags]
+public enum SuggestReason { None = 0, SenderNotTrusted = 1, SenderNotVerified = 2 }
+
+public static class SuggestReasons
+{
+    /// <summary>Plain words for the page and the CLI, such as "sender not verified".</summary>
+    public static string Text(SuggestReason why) => why switch
+    {
+        SuggestReason.SenderNotTrusted => "sender not trusted",
+        SuggestReason.SenderNotVerified => "sender not verified",
+        _ when why.HasFlag(SuggestReason.SenderNotTrusted) && why.HasFlag(SuggestReason.SenderNotVerified) => "sender not trusted or verified",
+        _ => "",
+    };
+
+    /// <summary>The value saved in the database. Only the known flags survive, so a bad stored number can never mean anything else.</summary>
+    public static SuggestReason FromStored(long? value) =>
+        value is null ? SuggestReason.None : (SuggestReason)(value.Value & (long)(SuggestReason.SenderNotTrusted | SuggestReason.SenderNotVerified));
+}
+
+/// <param name="SuggestWhy">Set when <paramref name="SuggestSpouse"/> is true because the sender was not trusted or not verified.</param>
+/// <param name="WhyNot">Plain-language reasons each person was NOT invited, for the CLI. Fixed wording and configuration facts only: never anything from the email.</param>
+/// <param name="UsedAuthExemption">True when someone was invited only because the sender is on AuthExemptSenders and the result was unknown. The pipeline logs it.</param>
+public sealed record InviteDecision(IReadOnlyList<Attendee> Attendees, bool SuggestSpouse, SuggestReason SuggestWhy = SuggestReason.None,
+    IReadOnlyList<string>? WhyNot = null, bool UsedAuthExemption = false)
 {
     public static InviteDecision None { get; } = new(Array.Empty<Attendee>(), false);
+    public IReadOnlyList<string> Reasons => WhyNot ?? [];
 }
 
 public sealed record ReminderEvent(

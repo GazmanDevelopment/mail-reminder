@@ -145,7 +145,7 @@ public sealed class SqliteMessageLogReader : IMessageLogReader
         // The reminder made from an item (if it made one) says who was, or would be, invited. Only role names are read from it.
         cmd.CommandText =
             """
-            SELECT e.item_index, e.raw_json, e.validation, e.duplicate_of, r.status, r.attendees, r.invited
+            SELECT e.item_index, e.raw_json, e.validation, e.duplicate_of, r.status, r.attendees, r.invited, r.suggest_why
             FROM extractions e LEFT JOIN reminders r ON r.extraction_id = e.id
             WHERE e.account_id = $a AND e.message_id = $m ORDER BY e.id
             """;
@@ -158,7 +158,8 @@ public sealed class SqliteMessageLogReader : IMessageLogReader
             if (!Enum.TryParse<ValidationStatus>(r.GetString(2), out var validation)) validation = ValidationStatus.Review;
             ItemInvites? invites = null;
             if (!r.IsDBNull(4) && Enum.TryParse<ReminderStatus>(r.GetString(4), out var status))
-                invites = new ItemInvites(Roles(r.IsDBNull(5) ? null : r.GetString(5)) ?? [], Roles(r.IsDBNull(6) ? null : r.GetString(6)), status);
+                invites = new ItemInvites(Roles(r.IsDBNull(5) ? null : r.GetString(5)) ?? [], Roles(r.IsDBNull(6) ? null : r.GetString(6)), status,
+                    SuggestReasons.FromStored(r.IsDBNull(7) ? null : r.GetInt64(7)));
             byIndex[r.GetInt32(0)] = Summarise(r.GetString(1), validation) with { IsRepeat = !r.IsDBNull(3), Invites = invites };
         }
         return [.. byIndex.Values];

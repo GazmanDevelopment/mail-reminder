@@ -70,6 +70,8 @@ public sealed class SqliteStateStore : IStateStore
         "ALTER TABLE reminders ADD COLUMN match_kind TEXT; ALTER TABLE reminders ADD COLUMN match_party TEXT; ALTER TABLE reminders ADD COLUMN match_at TEXT; ALTER TABLE reminders ADD COLUMN match_amount TEXT; ALTER TABLE reminders ADD COLUMN match_ref TEXT; ALTER TABLE extractions ADD COLUMN duplicate_of TEXT; CREATE INDEX ix_reminders_match ON reminders (match_kind, match_at);",
         // 6: the web page finds the reminder made from each extraction.
         "CREATE INDEX ix_reminders_extraction ON reminders (extraction_id);",
+        // 7: why the spouse was only suggested and not invited (1 = sender not trusted, 2 = sender not verified), so the page can say. NULL: not the case, or an older row.
+        "ALTER TABLE reminders ADD COLUMN suggest_why INTEGER;",
     ];
 
     private readonly string _connectionString;
@@ -178,11 +180,12 @@ public sealed class SqliteStateStore : IStateStore
                 {
                     await using var ins = Cmd(conn,
                         """
-                        INSERT INTO reminders (dedupe_key, extraction_id, graph_event_id, status, attendees, invited, created_at, updated_at, match_kind, match_party, match_at, match_amount, match_ref)
-                        VALUES ($k, $e, $g, $s, $att, $inv, $t, $t, $mk, $mp, $ma, $mam, $mr)
+                        INSERT INTO reminders (dedupe_key, extraction_id, graph_event_id, status, attendees, invited, created_at, updated_at, match_kind, match_party, match_at, match_amount, match_ref, suggest_why)
+                        VALUES ($k, $e, $g, $s, $att, $inv, $t, $t, $mk, $mp, $ma, $mam, $mr, $sw)
                         """, tx,
                         ("$k", r.DedupeKey), ("$e", extractionId), ("$g", r.GraphEventId), ("$s", r.Status.ToString()), ("$att", attendees), ("$inv", invited), ("$t", now),
-                        ("$mk", r.Match?.Kind.ToString()), ("$mp", r.Match?.Party), ("$ma", r.Match?.At), ("$mam", r.Match?.Amount), ("$mr", r.Match?.Reference));
+                        ("$mk", r.Match?.Kind.ToString()), ("$mp", r.Match?.Party), ("$ma", r.Match?.At), ("$mam", r.Match?.Amount), ("$mr", r.Match?.Reference),
+                        ("$sw", r.SuggestWhy == SuggestReason.None ? null : (int)r.SuggestWhy));
                     await ins.ExecuteNonQueryAsync(ct);
                     added++;
                 }
@@ -191,10 +194,11 @@ public sealed class SqliteStateStore : IStateStore
                     // A shadow row becomes a real reminder once its event exists. A written row is never downgraded.
                     await using var up = Cmd(conn,
                         """
-                        UPDATE reminders SET graph_event_id = $g, status = $s, attendees = $att, invited = $inv, extraction_id = $e, updated_at = $t
+                        UPDATE reminders SET graph_event_id = $g, status = $s, attendees = $att, invited = $inv, suggest_why = $sw, extraction_id = $e, updated_at = $t
                         WHERE dedupe_key = $k AND graph_event_id IS NULL
                         """, tx,
-                        ("$k", r.DedupeKey), ("$e", extractionId), ("$g", r.GraphEventId), ("$s", r.Status.ToString()), ("$att", attendees), ("$inv", invited), ("$t", now));
+                        ("$k", r.DedupeKey), ("$e", extractionId), ("$g", r.GraphEventId), ("$s", r.Status.ToString()), ("$att", attendees), ("$inv", invited), ("$t", now),
+                        ("$sw", r.SuggestWhy == SuggestReason.None ? null : (int)r.SuggestWhy));
                     await up.ExecuteNonQueryAsync(ct);
                     added++;
                 }

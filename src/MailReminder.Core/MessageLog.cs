@@ -74,7 +74,8 @@ public sealed record MessageLogItem(string Kind, string Counterparty, string? Am
 /// mode too); <see cref="Invited"/> is who a real event was created with, or null when that was not recorded (the event already existed,
 /// or the row is from before it was recorded). Never an address: roles only.
 /// </summary>
-public sealed record ItemInvites(IReadOnlyList<InviteRole> Resolved, IReadOnlyList<InviteRole>? Invited, ReminderStatus Status);
+public sealed record ItemInvites(IReadOnlyList<InviteRole> Resolved, IReadOnlyList<InviteRole>? Invited, ReminderStatus Status,
+    SuggestReason SuggestWhy = SuggestReason.None);   // SuggestWhy: the model asked for the spouse but the app only added a "Suggested: invite ..." note
 
 /// <summary>Whether one role (work or spouse) is invited. Listed from the weakest to the strongest, which is also the order they win in.</summary>
 public enum InviteState
@@ -82,6 +83,7 @@ public enum InviteState
     None,         // no event or reminder to speak of (nothing found, held for review, a repeat)
     NotInvited,   // the policy did not choose this person
     Unknown,      // an event exists but who was invited was not recorded
+    Suggested,    // the spouse only: the model asked for her, but the sender was not trusted or not verified, so the event just carries a "Suggested" note
     SwitchedOff,  // the policy chose this person, but the option is off in the settings, so the real event has no invite for them
     WouldInvite,  // shadow mode: this person would be invited once the app writes events
     Invited,      // the real event was created with this person on it
@@ -104,15 +106,32 @@ public static class MessageInvites
         if (item.Invites is not { } i || i.Status is ReminderStatus.Review or ReminderStatus.Failed) return InviteState.None;
         if (i.Invited?.Contains(role) == true) return InviteState.Invited;
         var resolved = i.Resolved.Contains(role);
-        if (i.Status == ReminderStatus.Shadow)
-            return !resolved ? InviteState.NotInvited : (switches ?? InviteSwitches.AllOn).IsOn(role) ? InviteState.WouldInvite : InviteState.SwitchedOff;
+        if (i.Status == ReminderStatus.Shadow && resolved)
+            return (switches ?? InviteSwitches.AllOn).IsOn(role) ? InviteState.WouldInvite : InviteState.SwitchedOff;
+        if (role == InviteRole.Spouse && !resolved && i.SuggestWhy != SuggestReason.None) return InviteState.Suggested;
+        if (i.Status == ReminderStatus.Shadow) return InviteState.NotInvited;
         if (i.Invited is null) return InviteState.Unknown;   // a real event, with no record of who was put on it
         return resolved ? InviteState.SwitchedOff : InviteState.NotInvited;
     }
 
     /// <summary>The strongest answer across a message's items, so an email with a bill and an appointment shows "Invited" if either invited.</summary>
-    public static InviteState For(MessageLogRow row, InviteRole role, InviteSwitches? switches = null) =>
-        row.Items.Count == 0 ? InviteState.None : row.Items.Max(i => For(i, role, switches));
+    public static InviteState For(MessageLogRow row, InviteRole role, InviteSwitches? switches = null) => Detail(row, role, switches).State;
+
+    /// <summary>The state, and for "Suggested" the reason, taken from the item that gave the strongest answer.</summary>
+    public static (InviteState State, SuggestReason Why) Detail(MessageLogRow row, InviteRole role, InviteSwitches? switches = null)
+    {
+        var best = (State: InviteState.None, Why: SuggestReason.None);
+        foreach (var item in row.Items)
+        {
+            var state = For(item, role, switches);
+            if (state > best.State) best = (state, state == InviteState.Suggested ? item.Invites!.SuggestWhy : SuggestReason.None);
+        }
+        return best;
+    }
+
+    /// <summary>The words in a table cell: "Suggested: sender not verified" and so on.</summary>
+    public static string Label(InviteState state, SuggestReason why) =>
+        state == InviteState.Suggested && SuggestReasons.Text(why) is { Length: > 0 } text ? $"Suggested: {text}" : Label(state);
 
     public static string Label(InviteState state) => state switch
     {
@@ -120,6 +139,7 @@ public static class MessageInvites
         InviteState.WouldInvite => "Would invite",
         InviteState.SwitchedOff => "Switched off",
         InviteState.Unknown => "Not recorded",
+        InviteState.Suggested => "Suggested",
         InviteState.NotInvited => "No",
         _ => "-",
     };

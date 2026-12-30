@@ -12,38 +12,72 @@ public sealed class InvitePolicy(IOptions<InviteesOptions> options, IOptions<Cal
 
     public InviteDecision Decide(ValidatedItem item, MailItem source)
     {
-        if (item.Status != ValidationStatus.Accepted) return InviteDecision.None;
+        if (item.Status != ValidationStatus.Accepted)
+            return InviteDecision.None with { WhyNot = [$"Nobody: the item was not accepted (it is {item.Status}), and only accepted items can invite anyone."] };
         // A sender whose DMARC check FAILED is a spoofed From address. It earns nothing, not even a suggestion.
-        if (source.SenderAuthenticated == false) return InviteDecision.None;
+        if (source.SenderAuthenticated == false)
+            return InviteDecision.None with { WhyNot = ["Nobody: the sender's DMARC check FAILED, so the From address may be forged. Nothing is invited or suggested."] };
         // An unknown result (not checked, or no DMARC verdict) counts as unverified while RequireAuthenticatedSender is on:
         // everything below that would be an invite becomes, at most, a "Suggested: invite ..." note for the owner.
-        var verified = source.SenderAuthenticated == true || !_o.RequireAuthenticatedSender;
+        // A sender on AuthExemptSenders (an exact address) may also have an unknown result. A FAILED result was refused above, whoever sent it.
+        var exempt = source.SenderAuthenticated is null && SenderTrust.IsExactAddress(source.FromAddress, _o.AuthExemptSenders);
+        var verified = source.SenderAuthenticated == true || !_o.RequireAuthenticatedSender || exempt;
 
         var attendees = new List<Attendee>();
         var suggest = false;
+        var why = SuggestReason.None;
+        var whyNot = new List<string>();
+        // Only an unknown result gets here unverified: a failed one returned above, and a pass is verified.
+        const string notVerified = "the sender's authentication result is unknown (no DMARC pass was found in the message headers; for mail you send to yourself, the exact address can go in Invitees.AuthExemptSenders)";
 
         // Spouse, by rule: an Accepted item from a sender on the always-invite list, of an allowed kind.
         // Spouse, by text: Accepted + invite_spouse + evidence in source + trusted sender + kind allowed.
         var spouseConfigured = !string.IsNullOrWhiteSpace(_o.Spouse.Email);
         var kindAllowed = KindAllowed(_o.Spouse.AllowedKinds, item.Kind);
-        if (spouseConfigured && kindAllowed && SenderTrust.IsTrusted(source.FromAddress, _o.Spouse.AlwaysInviteSenders))
+        if (!spouseConfigured) whyNot.Add("Spouse: Invitees.Spouse.Email is not set.");
+        else if (!kindAllowed) whyNot.Add($"Spouse: the item is a {item.Kind.ToString().ToLowerInvariant()}, which is not in Invitees.Spouse.AllowedKinds.");
+        else if (SenderTrust.IsTrusted(source.FromAddress, _o.Spouse.AlwaysInviteSenders))
         {
-            if (verified) attendees.Add(new Attendee(InviteRole.Spouse)); else suggest = true;
+            if (verified) attendees.Add(new Attendee(InviteRole.Spouse));
+            else { suggest = true; why |= SuggestReason.SenderNotVerified; whyNot.Add($"Spouse: the sender is on AlwaysInviteSenders, but {notVerified}, so she is only suggested."); }
         }
-        else if (spouseConfigured && item.InviteSpouse && EvidenceInSource(item, source) && kindAllowed)
+        else if (!item.InviteSpouse) whyNot.Add("Spouse: the model did not ask for her to be invited (invite_spouse was false).");
+        else if (!EvidenceInSource(item, source)) whyNot.Add("Spouse: the model asked for her, but the evidence it quoted was not found in the email, so the request was ignored.");
+        else
         {
-            if (SenderTrust.IsTrusted(source.FromAddress, _o.TrustedSenders) && verified) attendees.Add(new Attendee(InviteRole.Spouse));
-            else suggest = true;
+            var trusted = SenderTrust.IsTrusted(source.FromAddress, _o.TrustedSenders);
+            if (trusted && verified) attendees.Add(new Attendee(InviteRole.Spouse));
+            else
+            {
+                suggest = true;
+                if (!trusted) { why |= SuggestReason.SenderNotTrusted; whyNot.Add("Spouse: the model asked for her, but the sender is not on Invitees.TrustedSenders, so she is only suggested."); }
+                if (!verified) { why |= SuggestReason.SenderNotVerified; whyNot.Add($"Spouse: the model asked for her, but {notVerified}, so she is only suggested."); }
+            }
         }
 
         // Work: Accepted appointment overlapping working hours on a working day (local time), from a verified and (by default)
         // trusted sender, because the work calendar gets the real title, time and place of whatever the email said.
         var workSenderOk = !_o.Work.TrustedSendersOnly || SenderTrust.IsTrusted(source.FromAddress, _o.TrustedSenders);
-        if (verified && workSenderOk && !string.IsNullOrWhiteSpace(_o.Work.Email) && item.Kind == ItemKind.Appointment
-            && KindAllowed(_o.Work.AllowedKinds, item.Kind) && OverlapsWorkingHours(item))
+        var workConfigured = !string.IsNullOrWhiteSpace(_o.Work.Email);
+        var workKind = item.Kind == ItemKind.Appointment && KindAllowed(_o.Work.AllowedKinds, item.Kind);
+        var workHours = workKind && OverlapsWorkingHours(item);
+        if (verified && workSenderOk && workConfigured && workKind && workHours)
             attendees.Add(new Attendee(InviteRole.Work));
+        else
+        {
+            if (!workConfigured) whyNot.Add("Work: Invitees.Work.Email is not set.");
+            else if (!workKind) whyNot.Add("Work: only appointments go to the work calendar, and Invitees.Work.AllowedKinds must list them.");
+            else if (!workHours) whyNot.Add($"Work: the appointment is outside working hours ({_o.Work.WorkingHours.Start} to {_o.Work.WorkingHours.End} on {string.Join(", ", _o.Work.WorkingHours.Days)}).");
+            else
+            {
+                if (!workSenderOk) whyNot.Add("Work: the sender is not on Invitees.TrustedSenders (Work.TrustedSendersOnly is on).");
+                if (!verified) whyNot.Add($"Work: {notVerified}.");
+            }
+        }
 
-        return new InviteDecision(attendees, suggest);
+        // The exemption mattered only when it was the sole reason the check passed.
+        var usedExemption = exempt && _o.RequireAuthenticatedSender && attendees.Count > 0;
+        return new InviteDecision(attendees, suggest, why, whyNot, usedExemption);
     }
 
     private static bool EvidenceInSource(ValidatedItem item, MailItem source) =>
@@ -71,6 +105,14 @@ public sealed class InvitePolicy(IOptions<InviteesOptions> options, IOptions<Cal
 
 public static class SenderTrust
 {
+    /// <summary>True when the bare sender address equals one of the listed full addresses. A "@domain" entry never matches here.</summary>
+    public static bool IsExactAddress(string? fromAddress, IEnumerable<string> addresses)
+    {
+        var address = fromAddress?.Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(address)) return false;
+        return IsTrusted(address, addresses.Where(a => !a.TrimStart().StartsWith('@')));
+    }
+
     /// <summary>
     /// Matches the bare sender address against trusted entries: "@domain" matches that exact domain,
     /// anything else must equal the full address. Display names are never consulted.

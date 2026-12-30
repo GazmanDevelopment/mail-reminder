@@ -564,6 +564,32 @@ public class SqliteMessageLogReaderTests : IDisposable
 
     private static InviteState State(MessageLogPage page, string id, InviteRole role) => MessageInvites.For(page.Rows.Single(r => r.MessageId == id), role);
 
+    [Theory]
+    [InlineData(SuggestReason.None)]
+    [InlineData(SuggestReason.SenderNotVerified)]
+    [InlineData(SuggestReason.SenderNotTrusted)]
+    [InlineData(SuggestReason.SenderNotTrusted | SuggestReason.SenderNotVerified)]
+    public async Task Why_a_spouse_was_only_suggested_is_saved_and_read_back(SuggestReason why)
+    {
+        var (store, reader) = await Open();
+        var c = WithReminder("m1", ReminderStatus.Shadow, [], null);
+        c = c with { Items = [c.Items[0] with { Reminder = c.Items[0].Reminder! with { SuggestWhy = why } }] };
+        await store.CommitMessageAsync(c, default);
+
+        var row = (await reader.ReadAsync(Q(new MessageFilter()), default)).Rows.Single();
+        row.Items.Single().Invites!.SuggestWhy.ShouldBe(why);
+        MessageInvites.For(row, InviteRole.Spouse).ShouldBe(why == SuggestReason.None ? InviteState.NotInvited : InviteState.Suggested);
+        MessageInvites.For(row, InviteRole.Work).ShouldBe(InviteState.NotInvited);   // only the spouse is ever suggested
+    }
+
+    [Fact]
+    public async Task A_reminder_saved_without_a_reason_reads_back_as_having_none()
+    {
+        var (store, reader) = await Open();
+        await store.CommitMessageAsync(WithReminder("old", ReminderStatus.Shadow, [], null), default);   // suggest_why stays NULL
+        (await reader.ReadAsync(Q(new MessageFilter()), default)).Rows.Single().Items.Single().Invites!.SuggestWhy.ShouldBe(SuggestReason.None);
+    }
+
     [Fact]
     public async Task What_each_reminder_says_about_invites_is_read_back_with_its_item()
     {

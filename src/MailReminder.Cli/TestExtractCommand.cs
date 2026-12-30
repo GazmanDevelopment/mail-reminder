@@ -25,6 +25,7 @@ public static class TestExtractCommand
         Console.WriteLine($"File:    {Path.GetFileName(path)}");
         Console.WriteLine($"Sender:  {Domain(mail.FromAddress)} (domain only)");
         Console.WriteLine($"Date:    {today:dd/MM/yyyy}   attachments with text: {mail.Attachments.Count}");
+        PrintSenderFacts(mail, sp);
         if (mail.HasCalendarPart)
         {
             Console.WriteLine("Outcome: SkippedNativeInvite (calendar part found; the worker leaves these to Outlook and Gmail)");
@@ -60,11 +61,32 @@ public static class TestExtractCommand
             Console.WriteLine($"\n[{++n}] {JsonSerializer.Serialize(item, json)}");
             var outcome = validator.Validate(item, mail);
             Console.WriteLine($"    validation: {outcome.Status}   reasons: {(outcome.Reasons.Count == 0 ? "none" : string.Join(", ", outcome.Reasons))}");
-            var roles = outcome.Item is null ? [] : policy.Resolve(outcome.Item, mail).Select(a => a.Role.ToString()).ToList();
+            var decision = outcome.Item is null ? InviteDecision.None : policy.Decide(outcome.Item, mail);
+            var roles = decision.Attendees.Select(a => a.Role.ToString()).ToList();
             Console.WriteLine($"    invites:    {(roles.Count == 0 ? "none" : string.Join(", ", roles))}");
+            if (decision.SuggestSpouse) Console.WriteLine($"    suggested:  the spouse, as a note on the event only{(decision.SuggestWhy == SuggestReason.None ? "" : " (" + SuggestReasons.Text(decision.SuggestWhy) + ")")}");
+            foreach (var why in decision.Reasons) Console.WriteLine($"    why not:    {why}");
+            if (outcome.Item is null) Console.WriteLine("    why not:    the item did not pass validation, so nothing is invited.");
             Console.WriteLine($"    source:     \"{Redaction.ExcerptAround(full, item.SourceDateText)}\"");
         }
         return 0;
+    }
+
+    /// <summary>What decides an invite about the sender: the authentication result in the file, and whether the sender is on the trusted list. Yes or no only, no address.</summary>
+    private static void PrintSenderFacts(MailItem mail, IServiceProvider sp)
+    {
+        var invitees = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<InviteesOptions>>().Value;
+        var check = mail.SenderAuthenticated switch
+        {
+            true => "PASSED (DMARC pass found in the file's headers)",
+            false => "FAILED (DMARC fail in the file's headers): nothing will be invited",
+            null => "unknown (no usable Authentication-Results header in this file; a .msg export never has one, an .eml saved from Outlook may). Unknown counts as not verified" +
+                    (invitees.RequireAuthenticatedSender ? "." : ", but RequireAuthenticatedSender is off here, so it is let through."),
+        };
+        var exempt = mail.SenderAuthenticated is null && SenderTrust.IsExactAddress(mail.FromAddress, invitees.AuthExemptSenders);
+        if (exempt) check = "unknown, but this sender is on Invitees.AuthExemptSenders, so it counts as verified";
+        Console.WriteLine($"Sender check:   {check}");
+        Console.WriteLine($"Trusted sender: {(SenderTrust.IsTrusted(mail.FromAddress, invitees.TrustedSenders) ? "yes" : "no")} (on Invitees.TrustedSenders in the config this command reads)");
     }
 
     /// <summary>Facts about the email that explain a result. The body is never printed; the only email-derived values are the numbers of the first date the matcher finds.</summary>

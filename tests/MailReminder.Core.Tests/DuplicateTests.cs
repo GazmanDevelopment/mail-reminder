@@ -132,6 +132,25 @@ public class DuplicatePipelineTests
 
     private static Harness Make(params (string, string?)[] config) => new(extractor: null, sources: null, configure: null, config);
 
+    [Theory]
+    [InlineData(null, SuggestReason.SenderNotVerified, false)]    // a trusted sender with no authentication result: only suggested
+    [InlineData(true, SuggestReason.None, true)]                  // verified and trusted: invited
+    public async Task The_reason_a_spouse_was_only_suggested_is_saved_with_the_reminder(bool? verified, SuggestReason expectedWhy, bool invited)
+    {
+        using var h = Make(("Invitees:TrustedSenders:0", "@restaurant.example"));
+        var item = Appointment(title: "Dinner", counterparty: "TGI Fridays", start: "2027-01-15T18:30", dateText: "Friday 15 January at 6:30pm",
+            location: null, inviteSpouse: true, evidence: "Invite Sam");
+        h.Next = [item];
+        var mail = Msg("self", body: "Your booking is on Friday 15 January at 6:30pm. Invite Sam.", subject: "Appointment", from: "bookings@restaurant.example")
+            with { SenderAuthenticated = verified };
+
+        var commit = await h.Pipeline.ProcessAsync(mail, new PipelineState(dryRun: true), 0, default);
+
+        var reminder = commit.Items.Single().Reminder!;
+        reminder.SuggestWhy.ShouldBe(expectedWhy);
+        reminder.Attendees.Contains(InviteRole.Spouse).ShouldBe(invited);
+    }
+
     [Fact]
     public async Task A_confirmation_after_a_booking_makes_no_second_event_and_is_labelled_a_repeat()
     {
