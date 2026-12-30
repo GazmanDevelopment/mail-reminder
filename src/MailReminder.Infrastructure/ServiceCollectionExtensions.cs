@@ -29,6 +29,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IStateStore>(sp => sp.GetRequiredService<SqliteStateStore>());
         services.AddSingleton<ISecretProvider>(sp => new FileSecretProvider(sp.GetRequiredService<IOptions<StorageOptions>>().Value.SecretsDirectory));
 
+        services.AddHttpClient(MailSourceFactory.GmailClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) });
         // Long-lived clients: recycle pooled connections so a DNS change is picked up without a restart.
         services.AddHttpClient(MailSourceFactory.GraphClientName)
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) });

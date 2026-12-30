@@ -29,6 +29,24 @@ public static class PreFilter
 /// <summary>Reads an Authentication-Results header into a single "was the sender genuine" answer.</summary>
 public static class AuthenticationResults
 {
+    /// <summary>
+    /// The verdict from the receiving server's own header. Only the TOPMOST Authentication-Results header is used: every server
+    /// that handles a message adds its header above the existing ones, so the top one is the final receiver's, while a sender can
+    /// plant extra headers further down claiming "dmarc=pass". When <paramref name="trustedAuthservId"/> is given, the top header
+    /// must also name that authentication server (for example "mx.google.com"), otherwise the answer is "unknown".
+    /// </summary>
+    public static bool? FromTopmost(IEnumerable<string> headerValuesTopFirst, string? trustedAuthservId = null)
+    {
+        var top = headerValuesTopFirst.FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(top)) return null;
+        if (trustedAuthservId is not null)
+        {
+            var id = top.Split(';')[0].Trim().Split(' ', '\t', '\r', '\n')[0];
+            if (!string.Equals(id, trustedAuthservId, StringComparison.OrdinalIgnoreCase)) return null;
+        }
+        return Parse([top]);
+    }
+
     /// <summary>true = DMARC passed, false = DMARC failed, null = no usable result (not checked, forwarded, or neither).</summary>
     public static bool? Parse(IEnumerable<string> headerValues)
     {

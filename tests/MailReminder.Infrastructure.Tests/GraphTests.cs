@@ -533,6 +533,32 @@ public class GraphMailSourceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_pass_planted_by_the_sender_below_the_real_header_does_not_count()
+    {
+        // internetMessageHeaders are in message order, newest first. The real header has no DMARC result; the planted one claims a pass.
+        _http.Json("messages/delta", Page([Msg("a")], delta: DeltaBase + "?$deltatoken=t1"))
+             .Json("internetMessageHeaders", JsonSerializer.Serialize(new { internetMessageHeaders = new[]
+                 {
+                     new { name = "Authentication-Results", value = "spf=pass; dkim=pass" },
+                     new { name = "Received", value = "from x" },
+                     new { name = "Authentication-Results", value = "dmarc=pass header.from=energy.example" },
+                 } }));
+        (await Drain(Source())).Single().SenderAuthenticated.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task A_planted_pass_does_not_hide_the_real_fail()
+    {
+        _http.Json("messages/delta", Page([Msg("a")], delta: DeltaBase + "?$deltatoken=t1"))
+             .Json("internetMessageHeaders", JsonSerializer.Serialize(new { internetMessageHeaders = new[]
+                 {
+                     new { name = "Authentication-Results", value = "spf=fail; dmarc=fail action=quarantine" },
+                     new { name = "Authentication-Results", value = "dmarc=pass" },
+                 } }));
+        (await Drain(Source())).Single().SenderAuthenticated.ShouldBe(false);
+    }
+
+    [Fact]
     public async Task When_the_headers_cannot_be_read_the_verdict_is_unknown_and_never_authenticated()
     {
         _http.Json("messages/delta", Page([Msg("a")], delta: DeltaBase + "?$deltatoken=t1"))

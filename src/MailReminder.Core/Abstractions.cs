@@ -38,6 +38,13 @@ public sealed class SourceUnauthorizedException(string accountId, string message
     public string AccountId { get; } = accountId;
 }
 
+/// <summary>A source that can fetch one message again by its id (for the `replay` command).</summary>
+public interface IReplayableSource
+{
+    string AccountId { get; }
+    Task<MailItem?> GetMessageAsync(string messageId, CancellationToken ct);
+}
+
 // ---------------- small services ----------------
 
 public enum AlertPriority { Low, Default, High }

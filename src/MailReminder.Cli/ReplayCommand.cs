@@ -2,7 +2,6 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using MailReminder.Core;
-using MailReminder.Infrastructure.Graph;
 using MailReminder.Infrastructure.Persistence;
 
 namespace MailReminder.Cli;
@@ -25,9 +24,9 @@ public static class ReplayCommand
         await using var sp = CliHost.BuildServices(config);
         var worker = sp.GetRequiredService<IOptions<WorkerOptions>>().Value;
 
-        var source = sp.GetRequiredService<IEnumerable<IMailSource>>().OfType<GraphMailSource>()
+        var source = sp.GetRequiredService<IEnumerable<IMailSource>>().OfType<IReplayableSource>()
             .FirstOrDefault(s => s.AccountId.Equals(accountId, StringComparison.OrdinalIgnoreCase))
-            ?? throw new UsageException($"No Microsoft account '{accountId}' is configured.");
+            ?? throw new UsageException($"No account '{accountId}' is configured that supports replay (Microsoft and Gmail API accounts do; IMAP does not).");
         var mail = await source.GetMessageAsync(messageId, ct)
             ?? throw new UsageException("That message no longer exists in the mailbox.");
 

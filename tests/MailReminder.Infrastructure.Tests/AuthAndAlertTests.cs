@@ -92,6 +92,7 @@ public class MsalTokenProviderTests
         var p = new MsalTokenProvider("acct", Guid.NewGuid().ToString(), new TokenCacheFile(dir.File("c.bin"), protector), NullLogger<MsalTokenProvider>.Instance);
         var ex = await Should.ThrowAsync<ReauthenticationRequiredException>(() => p.GetAccessTokenAsync(false, default));
         ex.AccountId.ShouldBe("acct");
+        ex.Message.ShouldContain("auth microsoft --account acct");   // the alert tells you what to run
     }
 
     [Fact]
@@ -226,12 +227,34 @@ public class WiringTests
         sp.GetRequiredService<MailPipeline>().ShouldNotBeNull();
         sp.GetRequiredService<IAlertNotifier>().ShouldBeOfType<LogOnlyNotifier>();   // no ntfy configured
         var sources = sp.GetRequiredService<IEnumerable<IMailSource>>().ToList();
-        sources.Select(s => s.AccountId).ShouldBe(["ms-personal"]);                  // the Gmail account waits for phase 5
+        sources.Select(s => s.AccountId).ShouldBe(["ms-personal", "gmail-1"]);
 
         // The database is created and migrated on demand.
         await sp.GetRequiredService<MailReminder.Infrastructure.Persistence.SqliteStateStore>().MigrateAsync(default);
         File.Exists(dir.File("db/state.db")).ShouldBeTrue();
         SqliteConnection.ClearAllPools();
+    }
+
+    [Fact]
+    public void Gmail_accounts_get_the_source_that_matches_their_mode()
+    {
+        using var dir = new TempDir();
+        var cfg = new Dictionary<string, string?>
+        {
+            ["Ollama:BaseUrl"] = "http://o:1", ["Ollama:Model"] = "m", ["Calendar:AccountId"] = "ms-personal",
+            ["Invitees:Work:WorkingHours:Days:0"] = "Mon",
+            ["Storage:KeysDirectory"] = dir.File("keys"), ["Storage:SecretsDirectory"] = dir.File("secrets"), ["Storage:DatabasePath"] = dir.File("db/s.db"),
+            ["Accounts:Gmail:0:Id"] = "g-api", ["Accounts:Gmail:0:Address"] = "a@example.com", ["Accounts:Gmail:0:Mode"] = "Api",
+            ["Accounts:Gmail:1:Id"] = "g-imap", ["Accounts:Gmail:1:Address"] = "b@example.com", ["Accounts:Gmail:1:Mode"] = "Imap",
+        };
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddMailReminderCore(new ConfigurationBuilder().AddInMemoryCollection(cfg).Build()).AddOllamaExtractor().AddMailReminderInfrastructure();
+        using var sp = services.BuildServiceProvider();
+
+        var sources = sp.GetRequiredService<IEnumerable<IMailSource>>().ToList();
+        sources.Select(s => s.GetType().Name).ShouldBe(["GmailApiSource", "ImapSource"]);
+        sources.OfType<IReplayableSource>().Select(s => s.AccountId).ShouldBe(["g-api"]);   // only the API source can replay a message
     }
 
     [Fact]

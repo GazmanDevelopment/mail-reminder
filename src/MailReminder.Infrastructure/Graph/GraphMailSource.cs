@@ -10,7 +10,7 @@ namespace MailReminder.Infrastructure.Graph;
 /// New mail from a personal Microsoft account through Graph delta queries, one delta link per folder.
 /// The first run backfills only BackfillDays. Delta links are only stored by <see cref="CommitCheckpointAsync"/>.
 /// </summary>
-public sealed class GraphMailSource : IMailSource
+public sealed class GraphMailSource : IMailSource, IReplayableSource
 {
     public const string CheckpointKind = "graph_delta";
     public const long MaxAttachmentBytes = 10 * 1024 * 1024;
@@ -258,7 +258,7 @@ public sealed class GraphMailSource : IMailSource
             var values = headers.EnumerateArray()
                 .Where(h => string.Equals(Str(h, "name"), "Authentication-Results", StringComparison.OrdinalIgnoreCase))
                 .Select(h => Str(h, "value") ?? "").ToList();
-            return AuthenticationResults.Parse(values);
+            return AuthenticationResults.FromTopmost(values);   // headers arrive in message order, newest first
         }
         catch (GraphException)
         {

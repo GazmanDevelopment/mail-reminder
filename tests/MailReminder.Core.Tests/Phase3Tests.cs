@@ -88,6 +88,33 @@ public class AuthenticationResultsTests
     [Fact] public void A_failure_in_any_header_wins() =>
         AuthenticationResults.Parse(["dmarc=pass", "dmarc=fail"]).ShouldBe(false);
 
+    // ---- the receiving server's own header is the topmost one ----
+
+    [Fact] public void Only_the_topmost_header_counts() =>
+        AuthenticationResults.FromTopmost(["spf=pass; dkim=pass", "dmarc=pass"]).ShouldBeNull();   // a pass planted lower down is ignored
+
+    [Fact] public void A_planted_pass_cannot_override_the_real_fail() =>
+        AuthenticationResults.FromTopmost(["dmarc=fail", "dmarc=pass"]).ShouldBe(false);
+
+    [Fact] public void A_real_pass_on_top_is_a_pass() =>
+        AuthenticationResults.FromTopmost(["dmarc=pass header.from=a.example", "dmarc=fail"]).ShouldBe(true);
+
+    [Fact] public void No_headers_is_unknown()
+    {
+        AuthenticationResults.FromTopmost([]).ShouldBeNull();
+        AuthenticationResults.FromTopmost([""]).ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData("mx.google.com; dmarc=pass", true)]
+    [InlineData("MX.GOOGLE.COM;\r\n\tdmarc=pass", true)]
+    [InlineData("mx.google.com; dmarc=fail", false)]
+    [InlineData("evil.example; dmarc=pass", null)]
+    [InlineData("mx.google.com.evil.example; dmarc=pass", null)]
+    [InlineData("dmarc=pass", null)]                       // names no authentication server at all
+    public void A_trusted_server_id_must_be_named_by_the_topmost_header(string header, bool? expected) =>
+        AuthenticationResults.FromTopmost([header], "mx.google.com").ShouldBe(expected);
+
     [Fact] public void No_headers_means_unknown() => AuthenticationResults.Parse([]).ShouldBeNull();
 }
 
@@ -181,6 +208,14 @@ public class StoredTypeTests
     [Fact]
     public void A_tenant_id_that_is_a_guid_is_accepted() =>
         Options<AccountsOptions>(("Accounts:Microsoft:0:TenantId", "aaaabbbb-cccc-dddd-eeee-ffff00001111")).Microsoft[0].TenantId.ShouldNotBeEmpty();
+
+    [Theory]
+    [InlineData("Accounts:Gmail:0:Address", "not-an-address")]
+    [InlineData("Accounts:Gmail:0:Address", "")]
+    [InlineData("Accounts:Gmail:0:Labels:0", " ")]
+    [InlineData("Accounts:Gmail:1:Folders:0", "")]
+    public void Gmail_accounts_need_a_full_address_and_no_blank_labels_or_folders(string key, string value) =>
+        Should.Throw<Microsoft.Extensions.Options.OptionsValidationException>(() => Options<AccountsOptions>((key, value)));
 
     [Fact] public void Storage_defaults_match_the_container_layout()
     {

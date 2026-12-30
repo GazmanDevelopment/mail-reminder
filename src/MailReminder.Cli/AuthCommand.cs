@@ -11,7 +11,8 @@ public static class AuthCommand
 {
     public static async Task<int> RunAsync(Options opts, CancellationToken ct)
     {
-        if (opts.Positional.Count != 1 || opts.Positional[0] != "microsoft") throw new UsageException("Usage: auth microsoft --account <id>");
+        if (opts.Positional.Count == 1 && opts.Positional[0] == "google") return await AuthGoogleCommand.RunAsync(opts, ct);
+        if (opts.Positional.Count != 1 || opts.Positional[0] != "microsoft") throw new UsageException("Usage: auth microsoft --account <id>   or   auth google --account <id>");
         if (opts.Account is null) throw new UsageException("auth microsoft needs --account <id>.");
 
         var config = CliHost.BuildConfig(opts.Config, null);

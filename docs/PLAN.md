@@ -682,6 +682,20 @@ Both implement IMailSource and plug into the same pipeline. Contract tests with 
 - [ ] Token refresh still works after 8 days (proves you're not on the Testing 7-day expiry)
 - [ ] IMAP code has no path that opens a folder read-write (grep for `ReadWrite`)
 
+How phase 5 behaves, as built:
+
+- **Setup.** Step-by-step instructions for both modes are in [GOOGLE-SETUP.md](GOOGLE-SETUP.md).
+- **Gmail API source.** A thin REST client over the same HTTP layer as Graph (bearer token, one refresh on 401, Retry-After, a same-host rule), with `Google.Apis.Auth` doing only the OAuth sign-in and token refresh. It does not use the full Gmail SDK, so it is simple to test against recorded responses. The checkpoint is the historyId, read from `users/me/profile` **before** listing so nothing is missed in between, and stored only after every message has a final outcome. With no checkpoint, or if Google returns 404 for an expired historyId, it lists `newer_than:{BackfillDays}d` per configured label and the message log skips anything already handled. Mail is fetched as `format=raw` and parsed with MimeKit, so PDFs, HTML and calendar parts behave exactly like `.eml` files. The mail's received time is Gmail's `internalDate`. Messages over 35 MB are skipped.
+- **Wrong mailbox.** The profile's address must equal the configured `Address`, or the source refuses to read anything.
+- **Tokens.** `auth google` (on a PC with a browser) checks the mailbox, then writes a plaintext token file. `import-token google` encrypts it with Data Protection into `keys/google-<accountId>.bin` and deletes the plaintext. It **refuses any token whose scope is not exactly `gmail.readonly`**. `invalid_grant` (revoked, or Testing mode's 7 days) means sign in again, with an alert.
+- **IMAP source.** MailKit over TLS to `imap.gmail.com`, folders opened `FolderAccess.ReadOnly` only and closed without expunging. The password comes from `secrets/imap-<accountId>.txt`. The checkpoint per folder is `uidvalidity:lastuid`. A change of UIDVALIDITY rescans the last `BackfillDays`, and the message log (keyed by the Message-ID header, which survives renumbering) prevents repeats. A test scans the source for anything that could open a folder for writing.
+- **Sender verification, fixed.** Only the topmost `Authentication-Results` header counts, because each server adds its own above the existing ones and a sender can plant extra headers lower down claiming `dmarc=pass`. For Gmail the header must also name `mx.google.com`. This also fixed the Microsoft source from phase 3, which had trusted any such header. The result still only blocks invites; phase 6 should require it to be true.
+- **Labels.** `Labels` takes system ids (`INBOX`), user label ids (`Label_123`) or user label names (`Receipts`, any case). Names are looked up once through `users/me/labels`, and an unknown name is a clear error, never a silently empty account. History is read for `messageAdded` and `labelAdded`, so mail moved into a watched label later (out of Spam, or by a filter) is picked up.
+- **Gmail rate limits.** For Gmail the client also retries 500, 502 and the 403 reasons `rateLimitExceeded` and `userRateLimitExceeded`, with backoff. Any other 403 is a real refusal. Microsoft behaviour is unchanged.
+- **IMAP details.** A scan of an empty window stores the folder's current highest UID, never 0 (which would fetch the whole folder next cycle). Receipt time is the server's INTERNALDATE, not the sender's Date header. Messages over 35 MB are skipped by size without being downloaded.
+- **Re-importing a token.** After `invalid_grant` the provider drops its cached credential, so a token imported afterwards is used at the next cycle without restarting the worker. The sign-in-again alerts now carry the exact command to run. `auth google` refuses to write the plaintext token inside a git work tree unless the file name ends in `.token.json` (which is git-ignored).
+- **Replay.** `replay` works for Microsoft and Gmail API accounts. IMAP has no replay.
+
 ### Phase 6: Invites
 
 ```text

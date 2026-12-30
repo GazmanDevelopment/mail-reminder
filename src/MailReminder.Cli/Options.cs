@@ -14,6 +14,9 @@ public sealed class Options
     public bool Explain { get; private set; }
     public string? MessageRef { get; private set; }
     public bool Commit { get; private set; }
+    public string? ClientFile { get; private set; }
+    public string? OutFile { get; private set; }
+    public string? InputFile { get; private set; }
 
     public static Options Parse(string[] args)
     {
@@ -31,6 +34,9 @@ public sealed class Options
                 case "--explain": o.Explain = true; break;
                 case "--message": o.MessageRef = Value(); break;
                 case "--commit": o.Commit = true; break;
+                case "--client": o.ClientFile = Value(); break;
+                case "--out": o.OutFile = Value(); break;
+                case "--file": o.InputFile = Value(); break;
                 default:
                     if (args[i].StartsWith("--", StringComparison.Ordinal)) throw new UsageException($"Unknown option '{args[i]}'.");
                     o.Positional.Add(args[i]);

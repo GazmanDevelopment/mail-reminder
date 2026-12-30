@@ -76,12 +76,12 @@ public sealed class CycleRunner(
                 aborted = true;
                 break;
             }
-            catch (ReauthenticationRequiredException)
+            catch (ReauthenticationRequiredException ex)
             {
                 accountsFailed++;
                 log.LogError("Account {Account} needs to sign in again (invalid_grant).", source.AccountId);
                 await AlertAsync($"reauth:{source.AccountId}", $"Sign in again: {source.AccountId}",
-                    $"The sign-in for '{source.AccountId}' has expired or was revoked. Run 'auth microsoft --account {source.AccountId}'.", AlertPriority.High, ct);
+                    $"'{source.AccountId}' needs a person to sign in again. {ex.Message}", AlertPriority.High, ct);
             }
             catch (SourceUnauthorizedException ex)
             {

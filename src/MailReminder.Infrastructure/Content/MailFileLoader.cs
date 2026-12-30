@@ -36,7 +36,8 @@ public static class MailFileLoader
         return FromMime(MimeMessage.Load(stream), Path.GetFileName(path), File.GetLastWriteTimeUtc(path));
     }
 
-    public static MailItem FromMime(MimeMessage message, string messageId, DateTime fallbackReceivedUtc)
+    public static MailItem FromMime(MimeMessage message, string messageId, DateTime fallbackReceivedUtc,
+        string accountId = CorpusAccount, string sourceKind = "eml", string? trustedAuthservId = null)
     {
         var text = message.TextBody;
         if (string.IsNullOrWhiteSpace(text)) text = HtmlToText.Convert(message.HtmlBody);
@@ -63,9 +64,15 @@ public static class MailFileLoader
 
         var from = message.From.Mailboxes.FirstOrDefault();
         var received = message.Date == DateTimeOffset.MinValue ? new DateTimeOffset(fallbackReceivedUtc, TimeSpan.Zero) : message.Date;
-        return new MailItem(CorpusAccount, "eml", messageId, received,
+        // Only the topmost Authentication-Results header is the receiving server's own. Corpus files have none, so the verdict is unknown.
+        var auth = trustedAuthservId is null && sourceKind == "eml"
+            ? (bool?)null
+            : AuthenticationResults.FromTopmost(
+                message.Headers.Where(h => h.Field.Equals("Authentication-Results", StringComparison.OrdinalIgnoreCase)).Select(h => h.Value),
+                trustedAuthservId);
+        return new MailItem(accountId, sourceKind, messageId, received,
             from?.Address ?? "", string.IsNullOrWhiteSpace(from?.Name) ? null : from!.Name,
-            message.Subject ?? "", text ?? "", attachments, hasCalendar);
+            message.Subject ?? "", text ?? "", attachments, hasCalendar, auth);
     }
 
     // ---------------- .msg ----------------

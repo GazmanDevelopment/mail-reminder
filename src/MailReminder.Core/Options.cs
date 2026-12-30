@@ -119,8 +119,14 @@ public sealed class AccountsOptions : IValidatableObject
                 yield return OptionRules.Error(nameof(Microsoft), $"Microsoft account '{m.Id}' has a TenantId that is not a GUID. Leave it blank for a personal Microsoft account.");
         }
         foreach (var g in Gmail)
+        {
             if (!g.Mode.Equals("Api", StringComparison.OrdinalIgnoreCase) && !g.Mode.Equals("Imap", StringComparison.OrdinalIgnoreCase))
                 yield return OptionRules.Error(nameof(Gmail), $"Gmail account '{g.Id}' has unknown Mode '{g.Mode}'.");
+            if (!OptionRules.IsValidEmail(g.Address))
+                yield return OptionRules.Error(nameof(Gmail), $"Gmail account '{g.Id}' needs its full Address (for example you@gmail.com).");
+            if (g.Labels.Concat(g.Folders).Any(string.IsNullOrWhiteSpace))
+                yield return OptionRules.Error(nameof(Gmail), $"Gmail account '{g.Id}' has a blank label or folder name.");
+        }
     }
 
 }

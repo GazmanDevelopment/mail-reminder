@@ -194,6 +194,10 @@ The container will start and log "Sign in again" alerts. That is expected until 
 
 The token is stored encrypted in `keys/`. It survives restarts and upgrades. If the code expires (about 15 minutes), run the command again.
 
+### Gmail accounts
+
+To read a Gmail account as well, follow [GOOGLE-SETUP.md](GOOGLE-SETUP.md). In short: add the account under `Accounts.Gmail` in `config/appsettings.json`, put the Google client file in `secrets/google-client.json` (Gmail API) or the app password in `secrets/imap-<id>.txt` (IMAP), and import the sign-in token with `import-token google`. Restart the app afterwards. Calendar writes still go to the Microsoft account in `Calendar.AccountId`.
+
 ## 6. Check that it works
 
 ```

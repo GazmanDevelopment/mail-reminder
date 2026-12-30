@@ -22,6 +22,15 @@ internal static class Cli
           auth microsoft --account <id> [--config <file>]
               Sign a personal Microsoft account in with a device code. The token is cached, encrypted.
 
+          auth google --account <id> [--client <client.json>] [--out <file>] [--config <file>]
+              Sign a Gmail account in with the read-only scope, on a machine with a browser. Checks the sign-in belongs
+              to the configured address, then writes a PLAINTEXT token file (default ./<id>.token.json). Move it to the NAS
+              and run import-token, which encrypts it and deletes the file.
+
+          import-token google --account <id> --file <token.json> [--config <file>]
+              Encrypt a token file made by `auth google` into the keys folder and delete the plaintext file. Refuses any
+              token whose scope is not exactly gmail.readonly.
+
           health [--config <file>]
               Exit 0 if the worker's heartbeat file is recent (used by the container healthcheck).
 
@@ -61,6 +70,7 @@ internal static class Cli
                 "eval" => await EvalCommand.RunAsync(opts, cts.Token),
                 "check-corpus" => await CheckCorpusCommand.RunAsync(opts),
                 "auth" => await AuthCommand.RunAsync(opts, cts.Token),
+                "import-token" => await ImportTokenCommand.RunAsync(opts),
                 "health" => await HealthCommand.RunAsync(opts),
                 "replay" => await ReplayCommand.RunAsync(opts, cts.Token),
                 "calendar-check" => await CalendarCheckCommand.RunAsync(opts, cts.Token),

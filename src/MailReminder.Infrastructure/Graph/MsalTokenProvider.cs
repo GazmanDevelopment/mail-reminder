@@ -36,7 +36,7 @@ public sealed class MsalTokenProvider : IAccessTokenProvider
     public async Task<string> GetAccessTokenAsync(bool forceRefresh, CancellationToken ct)
     {
         var account = (await _app.GetAccountsAsync()).FirstOrDefault()
-            ?? throw new ReauthenticationRequiredException(AccountId, "No cached sign-in for this account.");
+            ?? throw new ReauthenticationRequiredException(AccountId, $"No cached sign-in for this account. Fix: run `auth microsoft --account {AccountId}`.");
         try
         {
             var result = await _app.AcquireTokenSilent(Scopes, account).WithForceRefresh(forceRefresh).ExecuteAsync(ct);
@@ -45,11 +45,11 @@ public sealed class MsalTokenProvider : IAccessTokenProvider
         catch (MsalUiRequiredException ex)
         {
             _log.LogWarning("Account {Account}: refresh failed ({Code})", AccountId, ex.ErrorCode);
-            throw new ReauthenticationRequiredException(AccountId, "The cached sign-in can no longer be refreshed.", ex);
+            throw new ReauthenticationRequiredException(AccountId, $"The cached sign-in can no longer be refreshed. Fix: run `auth microsoft --account {AccountId}`.", ex);
         }
         catch (MsalServiceException ex) when (ex.ErrorCode == "invalid_grant")
         {
-            throw new ReauthenticationRequiredException(AccountId, "The refresh token was rejected (invalid_grant).", ex);
+            throw new ReauthenticationRequiredException(AccountId, $"The refresh token was rejected (invalid_grant). Fix: run `auth microsoft --account {AccountId}`.", ex);
         }
     }
 
