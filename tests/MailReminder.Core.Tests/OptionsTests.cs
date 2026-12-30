@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using static MailReminder.Core.Tests.TestData;
 
@@ -23,6 +25,32 @@ public class OptionsTests
     [Fact]
     public void The_larger_context_settings_are_accepted() =>
         Options<OllamaOptions>(("Ollama:NumCtx", "16384"), ("Ollama:MaxInputChars", "48000")).MaxInputChars.ShouldBe(48000);
+
+    [Fact]
+    public void The_calendar_account_must_be_one_of_the_configured_microsoft_accounts() =>
+        Should.Throw<OptionsValidationException>(() => Options<CalendarOptions>(("Calendar:AccountId", "persnal")));
+
+    private static ServiceProvider NoMicrosoftAccounts(bool dryRun) =>
+        new ServiceCollection()
+            .AddSingleton<TimeProvider>(new FakeClock(NowUtc))
+            .AddMailReminderCore(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Calendar:AccountId"] = "x", ["Ollama:BaseUrl"] = "http://o:1", ["Ollama:Model"] = "m",
+                ["Invitees:Work:WorkingHours:Days:0"] = "Mon", ["Worker:DryRun"] = dryRun ? "true" : "false",
+            }).Build())
+            .BuildServiceProvider();
+
+    [Fact]
+    public void With_no_microsoft_account_dry_run_still_starts_because_the_calendar_is_never_called() =>
+        NoMicrosoftAccounts(dryRun: true).GetRequiredService<IOptions<CalendarOptions>>().Value.AccountId.ShouldBe("x");
+
+    [Fact]
+    public void Calendar_writes_cannot_be_switched_on_without_a_microsoft_account() =>
+        Should.Throw<OptionsValidationException>(() => NoMicrosoftAccounts(dryRun: false).GetRequiredService<IOptions<CalendarOptions>>().Value);
+
+    [Fact]
+    public void The_calendar_account_may_be_written_in_any_case() =>
+        Options<CalendarOptions>(("Calendar:AccountId", "MS-PERSONAL")).AccountId.ShouldBe("MS-PERSONAL");
 
     [Fact] public void DryRun_defaults_to_true() => new WorkerOptions().DryRun.ShouldBeTrue();
 

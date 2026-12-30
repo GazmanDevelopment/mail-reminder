@@ -16,6 +16,15 @@ public class ExtractorUnavailableException(string message, Exception? inner = nu
 /// <summary>The extractor answered, but not with usable output (even after its own retry). The message is marked Error.</summary>
 public class ExtractionFailedException(string message, Exception? inner = null) : Exception(message, inner);
 
+/// <summary>
+/// A calendar write failed. Transient means the calendar service is unwell (throttling, 5xx, network): the message stays
+/// pending and is retried next cycle. Otherwise the request itself was refused and the message counts an attempt.
+/// </summary>
+public sealed class CalendarWriteException(string message, bool transient, Exception? inner = null) : Exception(message, inner)
+{
+    public bool Transient { get; } = transient;
+}
+
 /// <summary>The refresh token is gone or revoked (invalid_grant). The person must sign in again.</summary>
 public sealed class ReauthenticationRequiredException(string accountId, string message, Exception? inner = null)
     : Exception(message, inner)
@@ -62,7 +71,17 @@ public sealed record ExtractionRecord(
     int ItemIndex, string Model, string PromptVersion, string RawJson, string? SourceExcerpt,
     ValidationStatus Validation, IReadOnlyList<string> Reasons);
 
-public sealed record ReminderCommit(string DedupeKey, ReminderStatus Status, IReadOnlyList<InviteRole> Attendees);
+/// <summary>
+/// <see cref="GraphEventId"/> is set only when a calendar event exists for this reminder (written now, or found already
+/// there). <see cref="Attendees"/> are the roles the invite policy resolved; no invites are sent until phase 6.
+/// </summary>
+public sealed record ReminderCommit(string DedupeKey, ReminderStatus Status, IReadOnlyList<InviteRole> Attendees, string? GraphEventId = null);
+
+/// <summary>What the store knows about a dedupe key. <see cref="IsWritten"/> is false for a shadow row.</summary>
+public sealed record ReminderRecord(string DedupeKey, ReminderStatus Status, string? GraphEventId)
+{
+    public bool IsWritten => GraphEventId is not null;
+}
 
 public sealed record ItemCommit(ExtractionRecord Extraction, ReminderCommit? Reminder);
 
@@ -77,6 +96,7 @@ public interface IStateStore
     Task SetCheckpointAsync(string accountId, Checkpoint checkpoint, CancellationToken ct);
     Task<ProcessedMessage?> GetMessageAsync(string accountId, string messageId, CancellationToken ct);
     Task<CommitResult> CommitMessageAsync(MessageCommit commit, CancellationToken ct);
+    Task<ReminderRecord?> GetReminderAsync(string dedupeKey, CancellationToken ct);
     Task<int> PurgeAsync(DateTimeOffset now, int extractionDays, int messageLogDays, CancellationToken ct);
 }
 

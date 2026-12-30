@@ -211,12 +211,12 @@ public class MailPipelineTests
     }
 
     [Fact]
-    public async Task Live_mode_is_refused_until_phase_4() =>
-        await Should.ThrowAsync<InvalidOperationException>(async () =>
-        {
-            using var h = new Harness();
-            await h.Pipeline.ProcessAsync(Msg("m1"), new PipelineState(false), 0, default);
-        });
+    public async Task In_dry_run_the_calendar_is_never_called()
+    {
+        using var h = new Harness();
+        await Run(h, Msg("m1"));
+        h.Sink.Calls.ShouldBeEmpty();
+    }
 
     [Fact]
     public async Task A_native_invite_is_skipped_without_the_model()

@@ -12,8 +12,9 @@ public sealed class GraphException(HttpStatusCode status, string message) : Exce
 }
 
 /// <summary>
-/// Minimal Microsoft Graph GET client: bearer token, one refresh on 401, Retry-After on 429/503/504, and it will
-/// only ever send the token to the host it was configured for (links returned by Graph are not trusted blindly).
+/// Minimal Microsoft Graph client (GET and JSON POST): bearer token, one refresh on 401, Retry-After on 429/503/504,
+/// and it will only ever send the token to the host it was configured for (links returned by Graph are not trusted
+/// blindly). A POST is retried like a GET, which is safe for event creation because every event carries a transactionId.
 /// </summary>
 public sealed class GraphClient
 {
@@ -33,14 +34,24 @@ public sealed class GraphClient
         _delay = delay ?? ((t, ct) => Task.Delay(t, ct));
     }
 
-    public async Task<JsonDocument> GetAsync(string urlOrPath, CancellationToken ct, string? prefer = null)
+    public string AccountId => _tokens.AccountId;
+
+    public Task<JsonDocument> GetAsync(string urlOrPath, CancellationToken ct, string? prefer = null) =>
+        SendAsync(HttpMethod.Get, urlOrPath, null, ct, prefer);
+
+    /// <summary>POSTs a JSON body and returns the parsed JSON reply (for example the created event).</summary>
+    public Task<JsonDocument> PostJsonAsync(string urlOrPath, string jsonBody, CancellationToken ct, string? prefer = null) =>
+        SendAsync(HttpMethod.Post, urlOrPath, jsonBody, ct, prefer);
+
+    private async Task<JsonDocument> SendAsync(HttpMethod method, string urlOrPath, string? jsonBody, CancellationToken ct, string? prefer)
     {
         var uri = Resolve(urlOrPath);
         var refreshed = false;
 
         for (var attempt = 1; ; attempt++)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            using var request = new HttpRequestMessage(method, uri);
+            if (jsonBody is not null) request.Content = new StringContent(jsonBody, System.Text.Encoding.UTF8, "application/json");   // rebuilt each attempt
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await _tokens.GetAccessTokenAsync(refreshed, ct));
             if (prefer is not null) request.Headers.TryAddWithoutValidation("Prefer", prefer);
 

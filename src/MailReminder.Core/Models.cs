@@ -81,6 +81,7 @@ public static class ReasonCodes
     public const string AmountMissing = "AMOUNT_MISSING";
     public const string RefMissing = "REF_MISSING";
     public const string Truncated = "TRUNCATED";
+    public const string AllDayRange = "ALL_DAY_RANGE";
     public const string LowConfidence = "LOW_CONFIDENCE";
     public const string MidConfidence = "MID_CONFIDENCE";
 }

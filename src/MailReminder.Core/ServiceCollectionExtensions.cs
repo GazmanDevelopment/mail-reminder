@@ -13,7 +13,15 @@ public static class ServiceCollectionExtensions
         Bind<WorkerOptions>(services, config, WorkerOptions.SectionName);
         Bind<OllamaOptions>(services, config, OllamaOptions.SectionName);
         Bind<AccountsOptions>(services, config, AccountsOptions.SectionName);
-        Bind<CalendarOptions>(services, config, CalendarOptions.SectionName);
+        services.AddOptions<CalendarOptions>().Bind(config.GetSection(CalendarOptions.SectionName)).ValidateDataAnnotations()
+            .Validate<IOptions<AccountsOptions>, IOptions<WorkerOptions>>(
+                // With Microsoft accounts configured the id must match one. With none, that is only acceptable in dry-run,
+                // where the calendar is never called. Calendar writes need a real account.
+                (c, a, w) => a.Value.Microsoft.Count == 0
+                    ? w.Value.DryRun
+                    : a.Value.Microsoft.Any(m => string.Equals(m.Id, c.AccountId, StringComparison.OrdinalIgnoreCase)),
+                "Calendar.AccountId must be the Id of a configured Microsoft account (and calendar writes need one).")
+            .ValidateOnStart();
         Bind<FiltersOptions>(services, config, FiltersOptions.SectionName);
         Bind<ValidationRulesOptions>(services, config, ValidationRulesOptions.SectionName);
         Bind<InviteesOptions>(services, config, InviteesOptions.SectionName);

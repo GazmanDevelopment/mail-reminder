@@ -45,6 +45,8 @@ public sealed class RouterHandler : HttpMessageHandler
 
     public List<Uri> Requests { get; } = [];
     public List<HttpRequestMessage> Messages { get; } = [];
+    /// <summary>The request body of each request, in the same order as <see cref="Requests"/> (null when there was none).</summary>
+    public List<string?> Bodies { get; } = [];
 
     public RouterHandler Json(string urlContains, string json, HttpStatusCode status = HttpStatusCode.OK) =>
         Route(urlContains, _ => new HttpResponseMessage(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") });
@@ -57,15 +59,16 @@ public sealed class RouterHandler : HttpMessageHandler
 
     public int Count(string urlContains) => Requests.Count(u => Uri.UnescapeDataString(u.ToString()).Contains(urlContains, StringComparison.Ordinal));
 
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
         Requests.Add(request.RequestUri!);
         Messages.Add(request);
+        Bodies.Add(request.Content is null ? null : await request.Content.ReadAsStringAsync(ct));
         var url = Uri.UnescapeDataString(request.RequestUri!.ToString());
         foreach (var (key, respond) in _routes)
             if (url.Contains(key, StringComparison.OrdinalIgnoreCase))
-                return Task.FromResult(respond(request));
-        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("{}") });
+                return respond(request);
+        return new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
     }
 }
 

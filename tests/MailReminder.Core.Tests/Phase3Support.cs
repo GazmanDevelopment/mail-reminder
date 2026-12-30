@@ -17,7 +17,8 @@ public sealed class InMemoryStore : IStateStore
     public Dictionary<string, Checkpoint> Checkpoints { get; } = [];
     public Dictionary<(string, string), ProcessedMessage> Messages { get; } = [];
     public List<MessageCommit> Commits { get; } = [];
-    public HashSet<string> ReminderKeys { get; } = [];
+    public Dictionary<string, ReminderRecord> Reminders { get; } = [];
+    public HashSet<string> ReminderKeys => [.. Reminders.Keys];
     public int Purges { get; private set; }
     public int ReminderRows { get; private set; }
 
@@ -33,10 +34,14 @@ public sealed class InMemoryStore : IStateStore
         int added = 0, dup = 0;
         foreach (var r in commit.Items.Select(i => i.Reminder).OfType<ReminderCommit>())
         {
-            if (ReminderKeys.Add(r.DedupeKey)) { added++; ReminderRows++; } else dup++;
+            if (!Reminders.TryGetValue(r.DedupeKey, out var known)) { Reminders[r.DedupeKey] = new ReminderRecord(r.DedupeKey, r.Status, r.GraphEventId); added++; ReminderRows++; }
+            else if (!known.IsWritten && r.GraphEventId is not null) { Reminders[r.DedupeKey] = new ReminderRecord(r.DedupeKey, r.Status, r.GraphEventId); added++; }   // shadow row becomes real
+            else dup++;
         }
         return Task.FromResult(new CommitResult(added, dup));
     }
+
+    public Task<ReminderRecord?> GetReminderAsync(string dedupeKey, CancellationToken ct) => Task.FromResult(Reminders.GetValueOrDefault(dedupeKey));
 
     public Task<int> PurgeAsync(DateTimeOffset now, int extractionDays, int messageLogDays, CancellationToken ct) { Purges++; return Task.FromResult(0); }
 }
@@ -62,6 +67,24 @@ public sealed class FakeModelHost : IModelHost
     {
         Warms++;
         return WarmFails is null ? Task.FromResult(TimeSpan.Zero) : Task.FromException<TimeSpan>(WarmFails);
+    }
+}
+
+/// <summary>Records every event it is asked to write. <see cref="Existing"/> simulates an event already in the calendar.</summary>
+public sealed class FakeSink : ICalendarSink
+{
+    public List<ReminderEvent> Calls { get; } = [];
+    public List<ReminderEvent> Created { get; } = [];
+    public Exception? Fail { get; set; }
+    public Func<ReminderEvent, string?>? Existing { get; set; }
+
+    public Task<CalendarWriteResult> CreateAsync(ReminderEvent evt, CancellationToken ct)
+    {
+        Calls.Add(evt);
+        if (Fail is not null) return Task.FromException<CalendarWriteResult>(Fail);
+        if (Existing?.Invoke(evt) is { } id) return Task.FromResult(new CalendarWriteResult(CalendarWriteStatus.AlreadyExists, id));
+        Created.Add(evt);
+        return Task.FromResult(new CalendarWriteResult(CalendarWriteStatus.Created, $"event-{Created.Count}"));
     }
 }
 
@@ -120,6 +143,7 @@ public sealed class Harness : IDisposable
         services.AddSingleton<IExtractor>(Extractor);
         services.AddSingleton<IModelHost>(Host);
         services.AddSingleton<IStateStore>(Store);
+        services.AddSingleton<ICalendarSink>(Sink);
         services.AddSingleton<IAlertNotifier>(Alerts);
         services.AddSingleton<IEnumerable<IMailSource>>(Sources);
         configure?.Invoke(services);
@@ -131,6 +155,7 @@ public sealed class Harness : IDisposable
     public FakeExtractor Extractor { get; }
     public FakeModelHost Host { get; } = new();
     public InMemoryStore Store { get; } = new();
+    public FakeSink Sink { get; } = new();
     public FakeNotifier Alerts { get; } = new();
     public List<IMailSource> Sources { get; }
     public ServiceProvider Services { get; }

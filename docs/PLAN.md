@@ -640,7 +640,7 @@ How phase 3 behaves, as built:
 Implement phase 4 from docs/PLAN.md.
 GraphCalendarSink: idempotent create exactly as in "Idempotent calendar writes" (reminders
 table, extended property lookup, transactionId), event shape from "Event shape", categories
-created on first use. Attendees must be empty in this phase regardless of policy output; add a
+applied by name (see "How phase 4 behaves": creating them would need an extra permission). Attendees must be empty in this phase regardless of policy output; add a
 guard and a test for it. Honour DryRun. Add CLI `replay --message <accountId:messageId>` that
 reprocesses one message through the full pipeline for debugging.
 ```
@@ -648,6 +648,20 @@ reprocesses one message through the full pipeline for debugging.
 - [ ] With DryRun off: one event per real bill/appointment, correct local times, reminders at 09:00
 - [ ] Deleting the SQLite file and replaying creates no duplicates (extended property check)
 - [ ] Review items appear only in the review category
+
+How phase 4 behaves, as built:
+
+- **Switch.** `Worker.DryRun` (default `true`) is the only switch. While it is `true` the calendar is never called. Set it to `false` and restart to go live. Every live cycle logs `LIVE: calendar writes are ON`.
+- **Order of the idempotent write.** (1) The pipeline looks the dedupe key up in `reminders`. A row with an event id means stop. A shadow row has no event id, so it does not count. (2) `GraphCalendarSink` asks Graph for an event carrying that key in the `MailReminderKey` extended property, within 7 days either side of the date. This covers a lost or restored database. (3) Otherwise it creates the event with `transactionId` set to the key and the same extended property. (4) The message, its extractions and reminders, including the event id, are saved in one transaction. A crash between 3 and 4 is repaired by step 2 on the next run. The extended-property GUID is fixed in code and must never change.
+- **What is written.** Accepted items go to the main category (`Auto-Reminder`). Review items go to `Auto-Reminder: Review` only. Rejected items write nothing. Bills are all-day, free, with the reminder at `BillReminderTime`. Appointments are timed and busy. All-day appointments (a trip or camp) are all-day events. Bodies come from the template, never from the email.
+- **Categories are not created.** The plan originally said categories would be created on first use. Creating Outlook's master categories needs the `MailboxSettings.ReadWrite` permission, and the scopes are fixed. Events are tagged with the category names instead. Outlook shows the names, uncoloured, and you can give them colours once in Outlook.
+- **No invites.** The event payload has no `attendees` property, the pipeline strips attendees whatever the policy resolves, and the sink refuses an event that has any. The roles the policy resolved are still saved in `reminders.attendees`, so shadow review stays meaningful. Phase 6 replaces this with per-role config flags.
+- **Failures.** Throttling, 5xx and network trouble are transient: nothing is saved, the checkpoint stays put and the next cycle retries. A request Graph refuses (400, 403, 404) counts an attempt against that message and parks it after 3. A lookup that fails stops the write, so it can never cause a duplicate. Three cycles in a row of any failure for one account raise an alert.
+- **Multi-day all-day events go to Review.** Calendars store the end of an all-day range as the midnight after the last day, and a model can be a day out. A range of more than one day gets the reason code `ALL_DAY_RANGE` and is written to the review category for a person to check. A single all-day day is accepted as normal.
+- **A Review event is not recategorised later.** If the first email made an item Review and a clearer follow-up makes the same item Accepted, the existing event stays in the review category. Move it by hand in Outlook. The reminder row keeps its first event id, so nothing is duplicated.
+- **A permission problem is not a bad message.** A 403 from the calendar (the permission was not consented to) stops that account, alerts, and leaves the mail pending, whatever the number of cycles. A message that fails transiently for 6 cycles in a row starts counting attempts, so a poison message can be parked and stops blocking the account.
+- **Going live with a shadow backlog.** Messages already processed in shadow mode are final and are not looked at again, so switching `DryRun` off only writes events for mail that arrives afterwards. To write one earlier message, use `replay --message <accountId:messageId> --commit`. It writes an event only if `DryRun` is `false`. Without `--commit` it is a pure preview.
+- **Debug commands.** `replay` and the read-only `calendar-check` (see the CLI help).
 
 ### Phase 5: Gmail sources
 

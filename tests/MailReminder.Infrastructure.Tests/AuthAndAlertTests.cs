@@ -222,6 +222,8 @@ public class WiringTests
 
         sp.GetRequiredService<CycleRunner>().ShouldNotBeNull();
         sp.GetRequiredService<IModelHost>().ShouldNotBeNull();
+        sp.GetRequiredService<ICalendarSink>().ShouldBeOfType<GraphCalendarSink>();   // the only thing that can write a calendar
+        sp.GetRequiredService<MailPipeline>().ShouldNotBeNull();
         sp.GetRequiredService<IAlertNotifier>().ShouldBeOfType<LogOnlyNotifier>();   // no ntfy configured
         var sources = sp.GetRequiredService<IEnumerable<IMailSource>>().ToList();
         sources.Select(s => s.AccountId).ShouldBe(["ms-personal"]);                  // the Gmail account waits for phase 5
@@ -230,6 +232,24 @@ public class WiringTests
         await sp.GetRequiredService<MailReminder.Infrastructure.Persistence.SqliteStateStore>().MigrateAsync(default);
         File.Exists(dir.File("db/state.db")).ShouldBeTrue();
         SqliteConnection.ClearAllPools();
+    }
+
+    [Fact]
+    public void A_gmail_only_config_in_dry_run_still_builds_the_whole_worker()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Ollama:BaseUrl"] = "http://o:1", ["Ollama:Model"] = "m", ["Calendar:AccountId"] = "ms-personal",
+            ["Invitees:Work:WorkingHours:Days:0"] = "Mon",
+            ["Accounts:Gmail:0:Id"] = "gmail-1", ["Accounts:Gmail:0:Address"] = "me@example.com", ["Accounts:Gmail:0:Mode"] = "Api",
+        }).Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddMailReminderCore(config).AddOllamaExtractor().AddMailReminderInfrastructure();
+        using var sp = services.BuildServiceProvider();
+
+        sp.GetRequiredService<CycleRunner>().ShouldNotBeNull();                          // used to throw while building the pipeline
+        sp.GetRequiredService<ICalendarSink>().ShouldBeOfType<DisabledCalendarSink>();
     }
 
     [Fact]

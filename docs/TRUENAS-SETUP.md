@@ -1,6 +1,6 @@
 # Deploying MailReminder on TrueNAS
 
-This page takes you from an empty TrueNAS box to a worker polling your mailbox in shadow mode. The worker reads mail and records what it would do. It writes nothing to any calendar in this version.
+This page takes you from an empty TrueNAS box to a worker polling your mailbox in shadow mode. The worker reads mail and records what it would do. While `Worker.DryRun` is `true` (the default) it writes nothing to any calendar. Section 8 covers switching on calendar writes, and no version sends invites yet.
 
 What was tested: the same Dockerfile and compose settings (non-root user 568, read-only root filesystem, all capabilities dropped, 512 MB limit) were run on Docker Desktop, including sign-in, restarts and a mid-cycle kill. The TrueNAS-specific parts below (menu names, app naming) were written from documentation, not from a TrueNAS box, so treat the UI labels as a guide. They change between TrueNAS versions.
 
@@ -235,20 +235,36 @@ The `extractions` table keeps a short excerpt of each email around the date (up 
 
 Add anything the worker got wrong to your evaluation corpus with its correct answer before changing a filter or prompt. See [corpus.md](corpus.md).
 
-## 8. Upgrading and rolling back
+## 8. Going live (calendar writes)
+
+Only do this when the shadow-mode review in section 7 looks right and your corpus numbers pass (precision at least 95%, every date exact, no wrong invites). Until then leave `Worker.DryRun` as `true`.
+
+1. Take a ZFS snapshot of the dataset.
+2. In `config/appsettings.json`, set `"Worker": { "DryRun": false }` and restart the app.
+3. The log shows `LIVE: calendar writes are ON` each cycle. Each new bill or appointment that reaches the model now creates one event in the calendar of `Calendar.AccountId`: Accepted items in the `Auto-Reminder` category, Review items in `Auto-Reminder: Review`. No invites are sent in this version.
+4. Check the first few events in Outlook: the date, the time zone, and a reminder at 09:00 for bills.
+5. To stop writing, set `DryRun` back to `true` and restart. Events already created stay. Delete them in Outlook, or filter by category.
+
+Notes:
+
+- Mail already processed in shadow mode is not re-read, so only mail arriving after the switch gets events. To write one earlier message, run `replay --message <accountId:messageId> --commit` in the container, which writes only when `DryRun` is `false`. Without `--commit`, `replay` is a preview that changes nothing.
+- The first time you see them, Outlook shows the two categories without a colour. Give them colours once under Categories in Outlook. The app can't create them (that needs another permission).
+- A lost or restored database cannot cause duplicates: before creating, the app asks the calendar whether an event with the same key already exists.
+
+## 9. Upgrading and rolling back
 
 1. Take a ZFS snapshot of `tank/apps/mail-reminder`. Database changes are forward-only.
 2. Option B: `git -C src fetch --tags`, `git -C src checkout <new tag>`, then build with a new tag, for example `-t mail-reminder:0.4.0`. Option A: change the tag in the `context:` line.
 3. Edit the app's YAML: change the `image:` tag (and the build `context:` tag for Option A), then save to redeploy.
 4. Roll back by pointing the YAML at the previous tag. If the new version changed the database, roll back from the snapshot instead.
 
-## 9. Backup
+## 10. Backup
 
 - Add the dataset to your existing periodic snapshot task.
 - Exclude it from any replication target that is not encrypted. It holds a refresh token that can read your mailbox.
 - To move to new hardware, restore the dataset. The sign-in comes with it. If you only copy `config/` and `data/` and leave `keys/` behind, you will have to sign in again.
 
-## 10. When something goes wrong
+## 11. When something goes wrong
 
 | Symptom | Likely cause | What to do |
 | --- | --- | --- |
@@ -261,6 +277,6 @@ Add anything the worker got wrong to your evaluation corpus with its correct ans
 | Times look wrong | `TZ` missing in the YAML | Set `TZ: Australia/Sydney` (or yours) |
 | Health stays `unhealthy` after 15 minutes | The worker is not completing cycles, or cannot write `/data/heartbeat` | Check the logs and the `data/` permissions |
 
-## 11. Removing it
+## 12. Removing it
 
 Stop and delete the app in the TrueNAS UI. To remove the stored sign-in, delete the dataset's `keys/` contents. To revoke access at Microsoft's end, remove the app's consent in the Entra portal (Enterprise applications) or delete the registration.

@@ -82,6 +82,11 @@ public sealed class ItemValidator(
         if (item.Amount is { } amount && !AmountAppears(text, amount)) Review(ReasonCodes.AmountMissing);
         if (!string.IsNullOrWhiteSpace(item.Reference) && !ReferenceAppears(text, item.Reference)) Review(ReasonCodes.RefMissing);
 
+        // ALL_DAY_RANGE: an all-day event spanning more than one day. Calendars store its end as the midnight after the last day,
+        // and a model can easily be one day out, so a person checks it. A single day (no end, or an end of the next midnight) is fine.
+        if (item.AllDay && item.Kind == ItemKind.Appointment && start is { } s && end is { } e && e.Date > s.Date.AddDays(1))
+            Review(ReasonCodes.AllDayRange);
+
         // TRUNCATED
         if (truncated) Review(ReasonCodes.Truncated);
 

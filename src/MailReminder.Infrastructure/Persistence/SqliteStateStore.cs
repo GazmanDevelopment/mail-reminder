@@ -154,14 +154,36 @@ public sealed class SqliteStateStore : IStateStore
 
             if (item.Reminder is { } r)
             {
-                await using var rem = Cmd(conn,
-                    """
-                    INSERT OR IGNORE INTO reminders (dedupe_key, extraction_id, graph_event_id, status, attendees, created_at, updated_at)
-                    VALUES ($k, $e, NULL, $s, $att, $t, $t)
-                    """, tx,
-                    ("$k", r.DedupeKey), ("$e", extractionId), ("$s", r.Status.ToString()),
-                    ("$att", JsonSerializer.Serialize(r.Attendees.Select(a => a.ToString().ToLowerInvariant()))), ("$t", now));
-                if (await rem.ExecuteNonQueryAsync(ct) == 1) added++; else duplicates++;
+                var attendees = JsonSerializer.Serialize(r.Attendees.Select(a => a.ToString().ToLowerInvariant()));
+                string? existingEventId = null; var exists = false;
+                await using (var look = Cmd(conn, "SELECT graph_event_id FROM reminders WHERE dedupe_key = $k", tx, ("$k", r.DedupeKey)))
+                await using (var rd = await look.ExecuteReaderAsync(ct))
+                    if (await rd.ReadAsync(ct)) { exists = true; existingEventId = rd.IsDBNull(0) ? null : rd.GetString(0); }
+
+                if (!exists)
+                {
+                    await using var ins = Cmd(conn,
+                        """
+                        INSERT INTO reminders (dedupe_key, extraction_id, graph_event_id, status, attendees, created_at, updated_at)
+                        VALUES ($k, $e, $g, $s, $att, $t, $t)
+                        """, tx,
+                        ("$k", r.DedupeKey), ("$e", extractionId), ("$g", r.GraphEventId), ("$s", r.Status.ToString()), ("$att", attendees), ("$t", now));
+                    await ins.ExecuteNonQueryAsync(ct);
+                    added++;
+                }
+                else if (existingEventId is null && r.GraphEventId is not null)
+                {
+                    // A shadow row becomes a real reminder once its event exists. A written row is never downgraded.
+                    await using var up = Cmd(conn,
+                        """
+                        UPDATE reminders SET graph_event_id = $g, status = $s, attendees = $att, extraction_id = $e, updated_at = $t
+                        WHERE dedupe_key = $k AND graph_event_id IS NULL
+                        """, tx,
+                        ("$k", r.DedupeKey), ("$e", extractionId), ("$g", r.GraphEventId), ("$s", r.Status.ToString()), ("$att", attendees), ("$t", now));
+                    await up.ExecuteNonQueryAsync(ct);
+                    added++;
+                }
+                else duplicates++;
             }
         }
 
@@ -178,6 +200,16 @@ public sealed class SqliteStateStore : IStateStore
 
         await tx.CommitAsync(ct);
         return new CommitResult(added, duplicates);
+    }
+
+    public async Task<ReminderRecord?> GetReminderAsync(string dedupeKey, CancellationToken ct)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = Cmd(conn, "SELECT status, graph_event_id FROM reminders WHERE dedupe_key = $k", ("$k", dedupeKey));
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        return await r.ReadAsync(ct)
+            ? new ReminderRecord(dedupeKey, Enum.Parse<ReminderStatus>(r.GetString(0)), r.IsDBNull(1) ? null : r.GetString(1))
+            : null;
     }
 
     public async Task<int> PurgeAsync(DateTimeOffset now, int extractionDays, int messageLogDays, CancellationToken ct)

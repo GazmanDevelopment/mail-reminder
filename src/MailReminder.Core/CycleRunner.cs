@@ -22,9 +22,17 @@ public sealed class CycleRunner(
 {
     public const int UnauthorizedAlertThreshold = 3;
     public const int OutageAlertThreshold = 3;
+    public const int FailureAlertThreshold = 3;
+    /// <summary>
+    /// A calendar write that keeps failing transiently for the same message, cycle after cycle, is probably that message and not an
+    /// outage. After this many cycles in a row it starts counting attempts, so it can be parked and stop blocking the account.
+    /// </summary>
+    public const int TransientFailuresBeforeAttempts = 6;
     public static readonly TimeSpan AlertCooldown = TimeSpan.FromHours(6);
 
     private readonly Dictionary<string, int> _unauthorizedRuns = [];
+    private readonly Dictionary<string, int> _failureRuns = [];
+    private readonly Dictionary<(string Account, string Message), int> _transientStreak = [];
     private readonly Dictionary<string, DateTimeOffset> _lastAlert = [];
     private bool _modelVerified;
     private int _abortedInARow;
@@ -32,9 +40,9 @@ public sealed class CycleRunner(
     public async Task<CycleSummary> RunOnceAsync(CancellationToken ct)
     {
         var w = worker.Value;
-        // Phase 3 is shadow mode only: DryRun is forced on whatever the config says.
-        if (!w.DryRun) log.LogWarning("Worker.DryRun is false, but calendar writes arrive in phase 4. Staying in shadow mode.");
-        var state = new PipelineState(dryRun: true);
+        // DryRun defaults to true. Calendar writes happen only when the config says DryRun is false.
+        var state = new PipelineState(dryRun: w.DryRun);
+        if (!w.DryRun) log.LogWarning("LIVE: calendar writes are ON for this cycle (Worker.DryRun is false).");
 
         var byOutcome = new Dictionary<MessageOutcome, int>();
         var processed = 0; var accountsFailed = 0; var aborted = false;
@@ -59,6 +67,7 @@ public sealed class CycleRunner(
             {
                 processed += await RunSourceAsync(source, state, byOutcome, ct);
                 _unauthorizedRuns.Remove(source.AccountId);
+                _failureRuns.Remove(source.AccountId);
             }
             catch (ExtractorUnavailableException ex)
             {
@@ -81,13 +90,18 @@ public sealed class CycleRunner(
                 _unauthorizedRuns[source.AccountId] = runs;
                 log.LogError("Account {Account} was refused (401) after a token refresh, {Runs} cycles in a row.", source.AccountId, runs);
                 if (runs >= UnauthorizedAlertThreshold)
-                    await AlertAsync($"401:{source.AccountId}", $"Mail access refused: {source.AccountId}", ex.Message, AlertPriority.High, ct);
+                    await AlertAsync($"401:{source.AccountId}", $"Access refused: {source.AccountId}", ex.Message, AlertPriority.High, ct);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 // Includes HTTP timeouts, which surface as TaskCanceledException. Only a real shutdown stops the cycle.
                 accountsFailed++;
                 log.LogError("Account {Account}: cycle failed ({Type}: {Message})", source.AccountId, ex.GetType().Name, ex.Message);
+                var runs = _failureRuns.GetValueOrDefault(source.AccountId) + 1;
+                _failureRuns[source.AccountId] = runs;
+                if (runs >= FailureAlertThreshold)
+                    await AlertAsync($"failing:{source.AccountId}", $"Account keeps failing: {source.AccountId}",
+                        $"'{source.AccountId}' has failed {runs} cycles in a row ({ex.GetType().Name}). Nothing is lost: its messages are retried each cycle.", AlertPriority.Default, ct);
             }
         }
 
@@ -114,7 +128,21 @@ public sealed class CycleRunner(
             if (existing is { IsFinal: true }) continue;       // already dealt with: absorbs at-least-once repeats
 
             if (processed >= max) { capped = true; break; }
-            var commit = await pipeline.ProcessAsync(mail, state, existing?.Attempts ?? 0, ct);
+            MessageCommit commit;
+            var streakKey = (mail.AccountId, mail.MessageId);
+            try
+            {
+                commit = await pipeline.ProcessAsync(mail, state, existing?.Attempts ?? 0, ct);
+                _transientStreak.Remove(streakKey);
+            }
+            catch (CalendarWriteException ex) when (ex.Transient)
+            {
+                var streak = _transientStreak.GetValueOrDefault(streakKey) + 1;
+                _transientStreak[streakKey] = streak;
+                if (streak <= TransientFailuresBeforeAttempts) throw;   // looks like an outage: stop, keep everything pending
+                log.LogWarning("Message {Account}/{Id}: the calendar has refused it {Streak} cycles in a row, counting an attempt", mail.AccountId, Ids.Short(mail.MessageId), streak);
+                commit = new MessageCommit(new ProcessedMessage(mail.AccountId, mail.MessageId, MessageOutcome.Error, (existing?.Attempts ?? 0) + 1, nameof(CalendarWriteException)), mail.ReceivedAt, []);
+            }
             await store.CommitMessageAsync(commit, ct);
             processed++;
             WriteHeartbeat();

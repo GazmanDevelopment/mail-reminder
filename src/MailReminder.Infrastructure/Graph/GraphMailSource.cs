@@ -102,6 +102,20 @@ public sealed class GraphMailSource : IMailSource
         }
     }
 
+    /// <summary>Fetches one message by its Graph id (for `replay`). Null when it no longer exists.</summary>
+    public async Task<MailItem?> GetMessageAsync(string messageId, CancellationToken ct)
+    {
+        try
+        {
+            using var doc = await _graph.GetAsync($"me/messages/{Uri.EscapeDataString(messageId)}?$select={Select}", ct, Prefer);
+            return await BuildMailAsync(doc.RootElement, messageId, ct);
+        }
+        catch (GraphException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+    }
+
     public async Task CommitCheckpointAsync(CancellationToken ct)
     {
         if (_pending.Count == 0) return;

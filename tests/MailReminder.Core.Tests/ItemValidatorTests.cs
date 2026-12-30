@@ -171,8 +171,50 @@ public class ItemValidatorTests
     {
         var mail = Mail("Year 6 camp is 18 to 20 January 2027. Students return on the last day.");
         var o = Run(Appointment(start: "2027-01-18T00:00", end: "2027-01-21T00:00", allDay: true, dateText: "18 to 20 January 2027"), mail);
-        o.Status.ShouldBe(ValidationStatus.Accepted);
+        o.Reasons.ShouldNotContain(ReasonCodes.DateTextMismatch);   // the first day matches
+        o.Reasons.ShouldBe([ReasonCodes.AllDayRange]);              // but the end date is for a person to check
         o.Item!.AllDay.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void An_all_day_range_goes_to_review_so_a_person_checks_the_end_date()
+    {
+        var mail = Mail("Year 6 camp is 18 to 20 January 2027.");
+        var o = Run(Appointment(start: "2027-01-18T00:00", end: "2027-01-21T00:00", allDay: true, dateText: "18 to 20 January 2027"), mail);
+        o.Status.ShouldBe(ValidationStatus.Review);
+        o.Reasons.ShouldContain(ReasonCodes.AllDayRange);
+    }
+
+    [Fact]
+    public void A_single_all_day_event_with_no_end_is_accepted()
+    {
+        var mail = Mail("Day trip on Saturday 23 January 2027. Meet at the wharf.");
+        var o = Run(Appointment(start: "2027-01-23T00:00", end: null, allDay: true, dateText: "Saturday 23 January 2027"), mail);
+        o.Status.ShouldBe(ValidationStatus.Accepted);
+    }
+
+    [Fact]
+    public void A_single_all_day_event_with_an_explicit_end_of_the_next_midnight_is_not_a_range()
+    {
+        var mail = Mail("Day trip on Saturday 23 January 2027.");
+        var o = Run(Appointment(start: "2027-01-23T00:00", end: "2027-01-24T00:00", allDay: true, dateText: "Saturday 23 January 2027"), mail);
+        o.Status.ShouldBe(ValidationStatus.Accepted);
+    }
+
+    [Fact]
+    public void A_two_day_all_day_event_is_a_range()
+    {
+        var mail = Mail("Camp on 23 and 24 January 2027.");
+        Run(Appointment(start: "2027-01-23T00:00", end: "2027-01-25T00:00", allDay: true, dateText: "23 and 24 January 2027"), mail)
+            .Reasons.ShouldContain(ReasonCodes.AllDayRange);
+    }
+
+    [Fact]
+    public void A_timed_appointment_with_an_end_is_not_treated_as_a_range()
+    {
+        var mail = Mail("Appointment Friday 15 January 2027 10:30am to 11:15am");
+        var o = Run(Appointment(start: "2027-01-15T10:30", end: "2027-01-15T11:15", dateText: "Friday 15 January 2027"), mail);
+        o.Reasons.ShouldNotContain(ReasonCodes.AllDayRange);
     }
 
     [Fact]

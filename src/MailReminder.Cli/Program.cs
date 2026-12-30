@@ -25,6 +25,16 @@ internal static class Cli
           health [--config <file>]
               Exit 0 if the worker's heartbeat file is recent (used by the container healthcheck).
 
+          replay --message <accountId:messageId> [--commit] [--config <file>]
+              Fetch one message again and run it through the full pipeline. Prints the outcome, the dates, the
+              validation result and what would be recorded. Without --commit nothing is saved and no calendar is
+              touched. With --commit the result is saved, and an event is written only if Worker.DryRun is false.
+              The message id is the one stored in the database (accountId:messageId).
+
+          calendar-check [--config <file>]
+              Read-only. Asks Graph the duplicate-detection question for a made-up key, to prove the query works.
+              Writes nothing.
+
           check-corpus <corpusDir>
               Load every .eml/.msg and check every expected.yaml. No model call; prints counts only.
 
@@ -52,6 +62,8 @@ internal static class Cli
                 "check-corpus" => await CheckCorpusCommand.RunAsync(opts),
                 "auth" => await AuthCommand.RunAsync(opts, cts.Token),
                 "health" => await HealthCommand.RunAsync(opts),
+                "replay" => await ReplayCommand.RunAsync(opts, cts.Token),
+                "calendar-check" => await CalendarCheckCommand.RunAsync(opts, cts.Token),
                 _ => Fail($"Unknown command '{args[0]}'.\n\n{Usage}"),
             };
         }

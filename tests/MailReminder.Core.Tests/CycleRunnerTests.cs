@@ -26,12 +26,18 @@ public class CycleRunnerTests
     }
 
     [Fact]
-    public async Task Never_calls_a_calendar_even_when_dry_run_is_configured_off()
+    public async Task Writes_to_the_calendar_only_when_dry_run_is_configured_off()
     {
-        using var h = With(new FakeSource("acct", Msg("m1")), config: [("Worker:DryRun", "false")]);
-        var summary = await h.Runner.RunOnceAsync(default);   // must not throw: it stays in shadow mode
-        summary.ByOutcome[MessageOutcome.Shadow].ShouldBe(1);
-        h.Store.Commits.Single().Items.Single().Reminder!.Status.ShouldBe(ReminderStatus.Shadow);
+        using var shadow = With(new FakeSource("acct", Msg("m1")));
+        await shadow.Runner.RunOnceAsync(default);
+        shadow.Sink.Calls.ShouldBeEmpty();   // DryRun defaults to true: no calendar is ever touched
+
+        using var live = With(new FakeSource("acct", Msg("m1")), config: [("Worker:DryRun", "false")]);
+        var summary = await live.Runner.RunOnceAsync(default);
+        summary.ByOutcome[MessageOutcome.Written].ShouldBe(1);
+        live.Sink.Created.Count.ShouldBe(1);
+        var reminder = live.Store.Commits.Single().Items.Single().Reminder!;
+        (reminder.Status, reminder.GraphEventId).ShouldBe((ReminderStatus.Created, "event-1"));
     }
 
     [Fact]
@@ -173,7 +179,7 @@ public class CycleRunnerTests
         await h.Runner.RunOnceAsync(default);
         h.Alerts.Sent.ShouldBeEmpty();
         await h.Runner.RunOnceAsync(default);
-        h.Alerts.Sent.Single().Title.ShouldBe("Mail access refused: a");
+        h.Alerts.Sent.Single().Title.ShouldBe("Access refused: a");
     }
 
     [Fact]

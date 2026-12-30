@@ -34,6 +34,7 @@ public static class ServiceCollectionExtensions
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) });
         services.AddSingleton<MailSourceFactory>();
         services.AddSingleton<IEnumerable<IMailSource>>(sp => sp.GetRequiredService<MailSourceFactory>().CreateSources());
+        services.AddSingleton<ICalendarSink>(sp => sp.GetRequiredService<MailSourceFactory>().CreateCalendarSink());
 
         services.AddHttpClient<NtfyNotifier>();
         services.AddSingleton<IAlertNotifier>(sp =>

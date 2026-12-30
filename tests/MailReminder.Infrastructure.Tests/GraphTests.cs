@@ -540,6 +540,37 @@ public class GraphMailSourceTests : IDisposable
         (await Drain(Source())).Single().SenderAuthenticated.ShouldBeNull();
     }
 
+    // ---------------- single message (for replay) ----------------
+
+    [Fact]
+    public async Task A_single_message_can_be_fetched_by_id_and_mapped_like_any_other()
+    {
+        NoHeaders();
+        _http.Json("me/messages/abc", Msg("abc", subject: "Booking", html: "<p>Friday 15 January</p>"));
+        var m = await Source().GetMessageAsync("abc", default);
+
+        m.ShouldNotBeNull();
+        (m.MessageId, m.Subject, m.AccountId, m.SourceKind).ShouldBe(("abc", "Booking", "acct", "graph"));
+        m.BodyText.ShouldContain("Friday 15 January");
+        _http.Messages.First().Headers.GetValues("Prefer").Single().ShouldContain("IdType=\"ImmutableId\"");
+    }
+
+    [Fact]
+    public async Task A_message_id_is_escaped_in_the_url()
+    {
+        NoHeaders();
+        _http.Json("me/messages/", Msg("a/b=c"));
+        await Source().GetMessageAsync("a/b=c", default);
+        _http.Requests[0].AbsolutePath.ShouldContain("me/messages/a%2Fb%3Dc");
+    }
+
+    [Fact]
+    public async Task A_message_that_no_longer_exists_comes_back_as_null_not_an_error()
+    {
+        _http.Json("me/messages/gone", "{}", HttpStatusCode.NotFound);
+        (await Source().GetMessageAsync("gone", default)).ShouldBeNull();
+    }
+
     [Fact]
     public async Task A_message_without_a_sender_still_maps()
     {
