@@ -486,7 +486,7 @@ v0.9.0 changes these things: appointments less than a week away now get a shorte
 
 ### Starting again with an empty database
 
-Deleting `data/mailreminder.db` (or clearing its tables) makes the app forget what it has done, so it **does** read the mail again, but only some of it, and only if the saved positions go too:
+Deleting `data/mailreminder.db` makes the app forget what it has done, so it **does** read the mail again, but only the last 14 days of it. The saved positions (the "checkpoints", one per account) live in the same file, so they go with it. Your sign-in tokens are separate files in `/secrets` and are not touched. If you would rather clear individual tables than delete the file, the positions only go if you clear the `checkpoints` table as well:
 
 - The app finds new mail from a saved position per account (the "checkpoint"). With no checkpoint it looks back `Worker.BackfillDays` days (default 14) and no further. Mail older than that is not read again, so it will not reappear on the web page.
 - If you delete only the message rows and keep the checkpoints, nothing is re-read: the app carries on with new mail from where it was.
