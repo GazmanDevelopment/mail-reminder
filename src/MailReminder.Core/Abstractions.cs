@@ -94,7 +94,8 @@ public sealed record ReminderRecord(string DedupeKey, ReminderStatus Status, str
 public sealed record ItemCommit(ExtractionRecord Extraction, ReminderCommit? Reminder);
 
 /// <summary>Everything one message produced. Saved in one transaction, so a crash can never leave half of it behind.</summary>
-public sealed record MessageCommit(ProcessedMessage Message, DateTimeOffset ReceivedAt, IReadOnlyList<ItemCommit> Items);
+/// <summary><paramref name="SenderDomain"/> is only the domain of the From address (for the web page), never the address itself.</summary>
+public sealed record MessageCommit(ProcessedMessage Message, DateTimeOffset ReceivedAt, IReadOnlyList<ItemCommit> Items, string? SenderDomain = null);
 
 public sealed record CommitResult(int RemindersAdded, int DuplicateReminders);
 

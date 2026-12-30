@@ -1,6 +1,7 @@
 using MailReminder.Core;
 using MailReminder.Infrastructure;
 using MailReminder.Infrastructure.Logging;
+using MailReminder.Web;
 using Serilog;
 using MailReminder.Worker;
 
@@ -16,6 +17,7 @@ builder.Services.AddMailReminderCore(builder.Configuration);
 builder.Services.AddOllamaExtractor();
 builder.Services.AddMailReminderInfrastructure();
 builder.Services.AddHostedService<PollingService>();
+builder.Services.AddMailReminderWeb();   // after polling, which creates and migrates the database; does nothing unless Web.Enabled
 
 builder.Build().Run();
 return Environment.ExitCode;

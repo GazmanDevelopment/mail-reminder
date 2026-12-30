@@ -357,6 +357,44 @@ public sealed class OcrOptions : IValidatableObject
     }
 }
 
+/// <summary>
+/// A read-only web page listing processed messages and their outcomes, for use on the home network. Off by default.
+/// The passphrase is a file in the secrets folder (<see cref="PassphraseSecret"/>), never part of this configuration.
+/// </summary>
+public sealed class WebOptions : IValidatableObject
+{
+    public const string SectionName = "Web";
+    public const int MinPassphraseLength = 12;
+
+    public bool Enabled { get; set; }
+    /// <summary>Address to listen on. In the container leave it as 0.0.0.0 and publish the port from compose.</summary>
+    public string ListenAddress { get; set; } = "0.0.0.0";
+    public int Port { get; set; } = 8088;
+    /// <summary>Name of the file in the secrets folder that holds the passphrase (at least 12 characters).</summary>
+    public string PassphraseSecret { get; set; } = "web-passphrase";
+    public int PageSize { get; set; } = 50;
+    /// <summary>The page opens on the last this-many days.</summary>
+    public int DefaultDays { get; set; } = 7;
+    public int SessionHours { get; set; } = 12;
+    /// <summary>Wrong passphrases in a row before the login is locked.</summary>
+    public int MaxFailures { get; set; } = 5;
+    public int LockoutMinutes { get; set; } = 5;
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext context)
+    {
+        if (!Enabled) yield break;
+        if (!System.Net.IPAddress.TryParse(ListenAddress, out _)) yield return OptionRules.Error(nameof(ListenAddress), "ListenAddress must be an IP address such as 0.0.0.0.");
+        if (Port is < 1 or > 65535) yield return OptionRules.Error(nameof(Port), "Port must be between 1 and 65535.");
+        if (!System.Text.RegularExpressions.Regex.IsMatch(PassphraseSecret ?? "", @"^[A-Za-z0-9._-]{1,64}\z") || PassphraseSecret!.StartsWith('.'))
+            yield return OptionRules.Error(nameof(PassphraseSecret), "PassphraseSecret must be a plain file name (letters, digits, '.', '_' and '-').");
+        if (PageSize is < 10 or > 200) yield return OptionRules.Error(nameof(PageSize), "PageSize must be between 10 and 200.");
+        if (DefaultDays is < 1 or > 90) yield return OptionRules.Error(nameof(DefaultDays), "DefaultDays must be between 1 and 90.");
+        if (SessionHours is < 1 or > 168) yield return OptionRules.Error(nameof(SessionHours), "SessionHours must be between 1 and 168.");
+        if (MaxFailures is < 3 or > 20) yield return OptionRules.Error(nameof(MaxFailures), "MaxFailures must be between 3 and 20.");
+        if (LockoutMinutes is < 1 or > 1440) yield return OptionRules.Error(nameof(LockoutMinutes), "LockoutMinutes must be between 1 and 1440.");
+    }
+}
+
 public sealed class RetentionOptions : IValidatableObject
 {
     public const string SectionName = "Retention";

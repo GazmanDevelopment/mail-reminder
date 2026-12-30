@@ -27,6 +27,7 @@ public static class ServiceCollectionExtensions
     {
         services.AddSingleton<SqliteStateStore>();
         services.AddSingleton<IStateStore>(sp => sp.GetRequiredService<SqliteStateStore>());
+        services.AddSingleton<IMessageLogReader, SqliteMessageLogReader>();   // read-only, for the web page
         services.AddSingleton<ISecretProvider>(sp => new FileSecretProvider(sp.GetRequiredService<IOptions<StorageOptions>>().Value.SecretsDirectory));
 
         services.AddHttpClient(MailSourceFactory.GmailClientName)

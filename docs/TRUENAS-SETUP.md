@@ -2,7 +2,7 @@
 
 This page takes you from an empty TrueNAS box to a worker polling your mailbox in shadow mode, and then through the later steps: calendar writes (section 8), invites (section 8), Gmail accounts, OCR for scanned PDFs, the daily digest and JSON logs. The worker reads mail and records what it would do. While `Worker.DryRun` is `true` (the default) it writes nothing to any calendar, and no invite goes out until you switch a role on.
 
-**Already running an earlier version (v0.3.0 was the shadow-mode build)?** Skip to section 9a. It lists exactly what changed and what to do. This page was first written for v0.3.0 and has been brought up to v0.7.0.
+**Already running an earlier version (v0.3.0 was the shadow-mode build)?** Skip to section 9a (from v0.3.0) or 9b (from v0.7.1). They list exactly what changed and what to do. This page was first written for v0.3.0 and has been brought up to v0.8.0.
 
 What was tested: the same Dockerfile and compose settings (non-root user 568, read-only root filesystem, all capabilities dropped) were run on Docker Desktop for the shadow-mode build, including sign-in, restarts and a mid-cycle kill. The OCR tools added in v0.7.0 (Tesseract and `pdftoppm`) have **not** been run yet: the unit tests use stand-ins for them. Section 6 has a short check that proves they work in your container. The TrueNAS-specific parts below (menu names, app naming) were written from documentation, not from a TrueNAS box, so treat the UI labels as a guide. They change between TrueNAS versions.
 
@@ -17,7 +17,7 @@ What was tested: the same Dockerfile and compose settings (non-root user 568, re
   ```
 
   The reply should list `gemma4:12b-it-q8_0` (or whichever tag you configure). On the Ollama host, `OLLAMA_HOST=0.0.0.0` makes it listen on the LAN, and its firewall should allow the LAN only.
-- [ ] A release tag exists in Git (this page uses `v0.7.1`). You build from a tag, never from `main`.
+- [ ] A release tag exists in Git (this page uses `v0.8.0`). You build from a tag, never from `main`.
 - [ ] You know your pool name. The examples use `tank`. Change the paths if yours differs.
 
 ## 1. Create the dataset
@@ -121,7 +121,7 @@ Works if the NAS can fetch the repository without credentials, which means a pub
 
 ```
 build:
-  context: https://github.com/<your-github-user>/mail-reminder.git#v0.7.1
+  context: https://github.com/<your-github-user>/mail-reminder.git#v0.8.0
   dockerfile: deploy/Dockerfile
 ```
 
@@ -133,8 +133,8 @@ For a private repository, use a read-only credential made for this one job: a **
 
 ```
 cd /mnt/tank/apps/mail-reminder
-sudo git clone --branch v0.7.1 --depth 1 https://github.com/<your-github-user>/mail-reminder.git src
-sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.7.1 src
+sudo git clone --branch v0.8.0 --depth 1 https://github.com/<your-github-user>/mail-reminder.git src
+sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.8.0 src
 ```
 
 If you cloned with a token in the URL, remove it from the stored remote straight away:
@@ -154,7 +154,7 @@ The first build downloads the .NET images and, since v0.7.0, installs Tesseract 
    ```yaml
    services:
      mail-reminder:
-       image: mail-reminder:0.7.1
+       image: mail-reminder:0.8.0
        container_name: mail-reminder
        restart: unless-stopped
        user: "568:568"
@@ -163,6 +163,8 @@ The first build downloads the .NET images and, since v0.7.0, installs Tesseract 
        cap_drop: [ALL]
        security_opt: ["no-new-privileges:true"]
        mem_limit: 768m
+       ports:
+         - "8088:8088"   # the processed-mail web page (section 7a). Nothing listens unless you switch it on.
        environment:
          DOTNET_ENVIRONMENT: Production
          TZ: Australia/Sydney
@@ -180,7 +182,7 @@ The first build downloads the .NET images and, since v0.7.0, installs Tesseract 
    ```
 
 4. Adjust the four `/mnt/tank/...` paths if your pool or dataset name differs. Keep `TZ` as your time zone.
-5. Save and deploy. The app publishes no ports. It only makes outbound connections (Microsoft, Ollama, ntfy).
+5. Save and deploy. The app makes outbound connections (Microsoft, Ollama, ntfy). The one published port, 8088, is for the optional processed-mail web page and has nothing behind it until you switch the page on (section 7a).
 
 The container will start and log "Sign in again" alerts. That is expected until the next section.
 
@@ -276,6 +278,48 @@ The `extractions` table keeps a short excerpt of each email around the date (up 
 
 Add anything the worker got wrong to your evaluation corpus with its correct answer before changing a filter or prompt. See [corpus.md](corpus.md).
 
+## 7a. The processed-mail web page (optional, v0.8.0 and later)
+
+A small page on your home network that lists the emails the app has processed, newest first, with a status for each, so you can see which ones are done and safe to archive. It is **read-only**: it cannot change your mail, your calendar or the app's data, and it needs no new Microsoft or Google permissions. It is **off by default**.
+
+**What it shows.** For each email: when it arrived (dd/mm/yyyy, Sydney time), the account, the sender's domain, a status (event created, no bill or appointment found, skipped, held for review, shadow mode, failed), what the app found (counterparty, amount, date), an "Archive?" column, and an "Open email" link to the message in Outlook or Gmail. The advice has three values: **Safe to archive** (the app made an event from everything it found, or the email was a native calendar invite that Outlook handles itself), **Glance first: nothing found** (the app found no bill or appointment in it, or never read it because the filters skipped it, so archive it only if you can see it is not one), and **Keep for now** (something is waiting on you, it failed, or it was processed in shadow mode, where no event exists yet). The advice is only advice: the page cannot touch your mail. It never shows subjects, email text or sender addresses; the Gmail "Open email" link does contain your own Gmail address. Emails processed before v0.8.0 show the sender as "not recorded". There is a From/To date filter, 7 days by default. Filters by sender and status come later.
+
+**Turn it on**
+
+1. **Choose a passphrase**, at least 12 characters, one you use nowhere else. Several random words is fine.
+2. **Save it as a secret file** on the NAS shell. Open an editor, type the passphrase as the only line, and save:
+
+   ```
+   cd /mnt/tank/apps/mail-reminder/secrets
+   sudo nano web-passphrase
+   sudo chown 568:568 web-passphrase && sudo chmod 600 web-passphrase
+   ```
+
+   A trailing newline is ignored.
+
+   Do not put the passphrase in `appsettings.json`: that file is for settings, and secrets live in the `secrets/` folder.
+3. **Switch the page on** in `config/appsettings.json`:
+
+   ```json
+   "Web": { "Enabled": true }
+   ```
+
+   Port 8088 is the default. The other settings and their defaults: `Port` 8088, `PassphraseSecret` `web-passphrase` (the secret file's name), `PageSize` 50, `DefaultDays` 7, `SessionHours` 12 (how long you stay signed in), `MaxFailures` 5 and `LockoutMinutes` 5 (see below).
+4. **Check the app YAML** has the `ports:` entry `"8088:8088"` (section 4). If you built the app before v0.8.0, add it now (section 9b).
+5. **Restart the app.** The log shows `Web page is on, listening on 0.0.0.0:8088`. If the passphrase file is missing or shorter than 12 characters the app refuses to start and says so: that is deliberate, so the page is never opened without a lock.
+6. **Open it** from a browser on your home network: `http://<the NAS's address>:8088`. Sign in with the passphrase.
+
+**Check it.** Wrong passphrase: refused, and each miss waits a little longer. After 5 wrong ones in a row the login locks for 5 minutes (even the right passphrase is refused during that time) and, if ntfy is set up, you get a "Web page locked" alert. Then sign in properly, and use "Sign out" when you are finished on a shared computer.
+
+**Turn it off.** Set `"Web": { "Enabled": false }` (or delete the `Web` section) and restart the app. Nothing listens on 8088 afterwards, whether or not the `ports:` line stays. To remove it completely, also delete the `ports:` line from the YAML and the `secrets/web-passphrase` file.
+
+**Change the passphrase.** Repeat step 2 with the new passphrase and restart the app. Everyone who was signed in is signed out.
+
+**Keep it private.**
+- It is plain `http`, so the passphrase crosses your home network unencrypted. Use a passphrase you use nowhere else, and only on a network you trust.
+- **Never forward port 8088 from your router** and never expose it to the internet. For access away from home, use a VPN such as Tailscale to your home network and then use the page as usual.
+- The page is only as private as your network. Anyone who can sign in can see your sender domains, bill amounts and counterparties.
+
 ## 8. Going live (calendar writes)
 
 Only do this when the shadow-mode review in section 7 looks right and your corpus numbers pass (precision at least 95%, every date exact, no wrong invites). Until then leave `Worker.DryRun` as `true`.
@@ -370,6 +414,22 @@ What changed since v0.3.0, in one list:
 | Invites | Spouse and work invites, behind `Invitees.*.Enabled`, sender checks | Section 8, "Turning on invites", only when ready |
 | Hardening | OCR for scanned PDFs, daily ntfy digest, JSON logs | New image, `tmpfs` and `mem_limit` in the YAML (step 3 above) |
 
+### 9b. Upgrading from v0.7.1 to v0.8.0
+
+v0.8.0 adds the optional processed-mail web page (section 7a). Nothing switches on by itself: after the upgrade the app behaves exactly as before and nothing listens on port 8088.
+
+1. **Snapshot** `tank/apps/mail-reminder`.
+2. **Build `v0.8.0`** (Option B: `fetch --tags`, `checkout v0.8.0`, then `sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.8.0 src` from `/mnt/tank/apps/mail-reminder`). The image is now based on Microsoft's ASP.NET Core image (a little bigger than before), so the first build pulls it and needs internet. This is required even if you never use the page.
+3. **Edit the app's YAML:** change `image:` to `mail-reminder:0.8.0` (and the build `context:` tag for Option A), and add under the service:
+
+   ```yaml
+   ports:
+     - "8088:8088"
+   ```
+4. **Settings file: nothing is required.** The page is off unless you add `"Web": { "Enabled": true }`.
+5. **Database: upgraded automatically** on first start (a new `sender_domain` column). Existing rows keep working and show the sender as "not recorded"; new mail gets its sender domain recorded. The snapshot is your way back.
+6. **Check the log** for `Polling every 00:10:00`, `Web page is off (Web.Enabled is false)` and one clean `Cycle done`. Then follow section 7a if you want the page.
+
 ## 10. Backup
 
 - Add the dataset to your existing periodic snapshot task.
@@ -391,11 +451,16 @@ What changed since v0.3.0, in one list:
 | Container restarts in a loop with an options error mentioning `TrustedSenders` | `Invitees.Work.Enabled` is `true` but `TrustedSenders` is empty (work invites need a trusted sender) | Add the senders, or set `Work.TrustedSendersOnly` to `false` if you really want any appointment |
 | Calendar alert or log: `The calendar refused the request (HTTP 403)` | The sign-in lacks the calendar permission | Repeat section 5 and approve the consent screen, then `calendar-check` |
 | No events appear after `DryRun` is `false` | Mail that arrived before the switch was already processed in shadow mode | Expected. Only new mail gets events. Use `replay --message <accountId:messageId> --commit` for one earlier message |
-| Log: `OCR is on but pdftoppm (or tesseract) is not installed` | The container is running an older image than v0.7.0 | Rebuild with the `v0.7.1` tag and update the `image:` line |
+| Log: `OCR is on but pdftoppm (or tesseract) is not installed` | The container is running an older image than v0.7.0 | Rebuild with the current tag and update the `image:` line |
 | Log: `OCR stopped: ... ran out of time` or an exit code, for one PDF | A huge or damaged scan | Nothing to do: that file counts as having no text. Raise `Ocr.TimeoutSeconds` only if it happens often |
 | The container is killed and restarts (exit code 137) while reading a PDF | Out of memory | Check `mem_limit` is `768m` or higher |
 | Log: `ntfy returned HTTP 401` or `403` | The ntfy topic needs a token | Save it as `secrets/ntfy-token.txt` (`chmod 600`) and restart. The alert and digest are retried next cycle |
 | No digest arrives | `DigestEnabled` is `false`, no `NtfyUrl` (it goes to the log instead), or it is not yet `DigestTime` | Search the log for `Daily digest sent` |
+| The app stops at start with `Web.Enabled is true, but the secret file 'web-passphrase' is missing or shorter than 12 characters` | The page is switched on without a usable passphrase | Create the secret file (section 7a, step 2), or set `Web.Enabled` to `false` |
+| The web page does not load | The page is off, the `ports:` line is missing from the YAML, the app is still starting, or the browser is not on your home network | Check the log for `Web page is on`, the YAML for `"8088:8088"`, and the address (`http://<NAS address>:8088`) |
+| The web page says "The database is not ready yet" | The app has only just started and has not created its database | Wait a minute and refresh |
+| The sign-in says "Too many wrong attempts" | 5 wrong passphrases in a row (yours, or someone else's) | Wait 5 minutes. If you did not cause it, someone on your network is guessing: change the passphrase and look at who is on the network |
+| "Open email" opens the wrong place, or an error, in Outlook | The link is built from the message id and not every mailbox type opens it | Open an issue on the project's GitHub page saying which account type it is (no email details). The row itself is correct |
 | The digest says an account is not polled or is failing | Its sign-in expired, Ollama is down, or the account keeps failing | Look at the alert for that account and the log; repeat section 5 for a sign-in problem |
 
 ## 12. Removing it

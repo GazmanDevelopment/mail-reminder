@@ -59,6 +59,9 @@ public sealed class SqliteStateStore : IStateStore
         """,
         // 2: who was actually invited, as opposed to who the policy resolved (the attendees column).
         "ALTER TABLE reminders ADD COLUMN invited TEXT;",
+        // 3: the sender's domain (only the domain) and how many of the message's items were held back or rejected, so the web page can show which
+        // email a row is and whether it is safe to archive even after retention has purged the extraction rows. Rows from before this stay NULL.
+        "ALTER TABLE processed_messages ADD COLUMN sender_domain TEXT; ALTER TABLE processed_messages ADD COLUMN items_waiting INTEGER; CREATE INDEX ix_processed_received ON processed_messages (received_at);",
     ];
 
     private readonly string _connectionString;
@@ -192,13 +195,15 @@ public sealed class SqliteStateStore : IStateStore
 
         await using var upsert = Cmd(conn,
             """
-            INSERT INTO processed_messages (account_id, message_id, received_at, outcome, attempts, last_error, processed_at)
-            VALUES ($a, $m, $rec, $o, $n, $err, $t)
+            INSERT INTO processed_messages (account_id, message_id, received_at, outcome, attempts, last_error, processed_at, sender_domain, items_waiting)
+            VALUES ($a, $m, $rec, $o, $n, $err, $t, $dom, $wait)
             ON CONFLICT(account_id, message_id) DO UPDATE SET
-              outcome = excluded.outcome, attempts = excluded.attempts, last_error = excluded.last_error, processed_at = excluded.processed_at
+              outcome = excluded.outcome, attempts = excluded.attempts, last_error = excluded.last_error, processed_at = excluded.processed_at,
+              sender_domain = COALESCE(excluded.sender_domain, sender_domain), items_waiting = excluded.items_waiting
             """, tx,
             ("$a", m.AccountId), ("$m", m.MessageId), ("$rec", commit.ReceivedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)),
-            ("$o", m.Outcome.ToString()), ("$n", m.Attempts), ("$err", m.LastError), ("$t", now));
+            ("$o", m.Outcome.ToString()), ("$n", m.Attempts), ("$err", m.LastError), ("$t", now), ("$dom", commit.SenderDomain),
+            ("$wait", commit.Items.Count(i => i.Extraction.Validation != ValidationStatus.Accepted)));
         await upsert.ExecuteNonQueryAsync(ct);
 
         await tx.CommitAsync(ct);

@@ -28,6 +28,7 @@ public static class ServiceCollectionExtensions
         Bind<AlertsOptions>(services, config, AlertsOptions.SectionName);
         Bind<RetentionOptions>(services, config, RetentionOptions.SectionName);
         Bind<OcrOptions>(services, config, OcrOptions.SectionName);
+        Bind<WebOptions>(services, config, WebOptions.SectionName);
         Bind<StorageOptions>(services, config, StorageOptions.SectionName);
 
         services.TryAddSingleton(TimeProvider.System);

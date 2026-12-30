@@ -3,10 +3,12 @@
     <Project Path="src/MailReminder.Cli/MailReminder.Cli.csproj" />
     <Project Path="src/MailReminder.Core/MailReminder.Core.csproj" />
     <Project Path="src/MailReminder.Infrastructure/MailReminder.Infrastructure.csproj" />
+    <Project Path="src/MailReminder.Web/MailReminder.Web.csproj" />
     <Project Path="src/MailReminder.Worker/MailReminder.Worker.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/MailReminder.Core.Tests/MailReminder.Core.Tests.csproj" />
     <Project Path="tests/MailReminder.Infrastructure.Tests/MailReminder.Infrastructure.Tests.csproj" />
+    <Project Path="tests/MailReminder.Web.Tests/MailReminder.Web.Tests.csproj" />
   </Folder>
 </Solution>

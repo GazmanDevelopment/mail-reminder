@@ -6,5 +6,6 @@
   <ItemGroup>
     <ProjectReference Include="..\MailReminder.Core\MailReminder.Core.csproj" />
     <ProjectReference Include="..\MailReminder.Infrastructure\MailReminder.Infrastructure.csproj" />
+    <ProjectReference Include="..\MailReminder.Web\MailReminder.Web.csproj" />
   </ItemGroup>
 </Project>

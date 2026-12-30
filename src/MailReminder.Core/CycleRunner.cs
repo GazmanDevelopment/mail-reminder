@@ -146,7 +146,7 @@ public sealed class CycleRunner(
                 _transientStreak[streakKey] = streak;
                 if (streak <= TransientFailuresBeforeAttempts) throw;   // looks like an outage: stop, keep everything pending
                 log.LogWarning("Message {Account}/{Id}: the calendar has refused it {Streak} cycles in a row, counting an attempt", mail.AccountId, Ids.Short(mail.MessageId), streak);
-                commit = new MessageCommit(new ProcessedMessage(mail.AccountId, mail.MessageId, MessageOutcome.Error, (existing?.Attempts ?? 0) + 1, nameof(CalendarWriteException)), mail.ReceivedAt, []);
+                commit = new MessageCommit(new ProcessedMessage(mail.AccountId, mail.MessageId, MessageOutcome.Error, (existing?.Attempts ?? 0) + 1, nameof(CalendarWriteException)), mail.ReceivedAt, [], SenderDomains.Of(mail.FromAddress));
             }
             await store.CommitMessageAsync(commit, ct);
             processed++;

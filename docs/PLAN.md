@@ -750,13 +750,31 @@ How phase 7 behaves, as built:
 - **Logging.** Serilog writes one compact JSON object per line to the console (`Logging:Format` `text` gives a plain line). Levels and per-category overrides come from `Logging:LogLevel`. A test fails if any log call in the source mentions a subject, body, sender, attachment or excerpt member.
 - **Live self-test (v0.7.1).** `calendar-selftest --commit` creates one event with no attendees about 13 months ahead, finds it by key, tries to create it again (must stay one event), reads it back, deletes it and confirms it is gone, waiting a few seconds for Graph's filtered queries to catch up. It refuses to run while `Worker.DryRun` is true, because it writes. The created event is deleted by the id Graph returned and does not depend on any lookup; a second sweep removes any other event carrying the test key after reading the key back. It is the only code that deletes anything, and a test enforces that (`GraphClient.DeleteAsync` is used only there). Without `--commit` it only describes itself.
 - **ntfy.** [NTFY-SETUP.md](NTFY-SETUP.md) covers the free public ntfy.sh service and a self-hosted server on the NAS. No subscription is needed for either.
+
 - [ ] Revoking the Microsoft token sends an alert within one cycle
 - [ ] Stopping Ollama marks messages pending, not processed, and they're picked up after it returns
 - [ ] A scanned PDF bill is extracted
 
+
+### Phase 8: Processed-mail web page (v0.8.0)
+
+Why: the app cannot tag or archive mail (that needs `Mail.ReadWrite` / `gmail.modify`, which the rules forbid), but the owner wants to keep the inbox clear. So the app shows what it has finished with and the owner archives it by hand.
+
+How it behaves, as built:
+
+- **Read-only, LAN-only, off by default.** `Web.Enabled` is false unless set. The page is served by Kestrel from a small host started inside the worker (`WebUiService`), only when enabled. It lists processed messages newest first with a date range (default last 7 days), 50 per page. Routes: `GET /`, `GET` and `POST /login`, `POST /logout`; everything else is a 404. Nothing on the page can write. The reader opens the database with `Mode=ReadOnly` and `query_only`, the web assembly does not reference the Infrastructure project or SQLite, and tests enforce both.
+- **What a row shows:** received time (dd/MM/yyyy, Worker time zone), account, sender **domain**, a status, the item(s) found (counterparty, kind, amount, date; trimmed to 60 characters, control characters removed), an "Archive?" advice and an "Open email" link. It never shows a subject, a body, an excerpt or a full sender address. The advice has three values. **Safe**: Written with no items held back, or SkippedNativeInvite. **CheckFirst** ("Glance first: nothing found"): NoItems and SkippedFilter, where the model found nothing or the app never read the mail, so a missed bill is possible. **Keep**: Shadow (no event exists yet), Review, Rejected, Error, and Written with an item held back. "Items held back" is saved per message as `processed_messages.items_waiting`, because retention purges the extraction rows after 90 days while the message row lives for a year; a Written message with no saved count and no item rows counts as unknown and is kept.
+- **Sender domain.** Migration 3 adds `processed_messages.sender_domain` and `items_waiting`, filled for every outcome. Older rows show the sender as "not recorded".
+- **Open email link.** Built from the account configuration and the message id with fixed hosts: Outlook `https://outlook.live.com/owa/?ItemID=<id>&exvsurl=1&viewmodel=ReadMessageItem` (personal) or `outlook.office.com` (a tenant account), Gmail API `https://mail.google.com/mail/u/<address>/#all/<id>`. IMAP has no link. Graph ids are immutable (the source asks for `IdType="ImmutableId"`), so a link keeps working after the mail is archived. The Outlook link format has not been checked against a live mailbox.
+- **Sign-in.** One passphrase (at least 12 characters) read from a file in the secrets folder (`Web.PassphraseSecret`, default `web-passphrase`), never from configuration. The app refuses to start with the page on and no usable passphrase. Compared in constant time on SHA-256 hashes. After `MaxFailures` (5) wrong ones in a row the login locks for `LockoutMinutes` (5), even against the right passphrase, and an ntfy alert says so (no addresses). Each wrong answer waits 0.4 s longer than the last, up to 3 s. The count is for the page as a whole, so someone on the network can keep the owner locked out by guessing every few minutes; that is accepted in return for not letting them guess. A guess reserves a slot before it is checked, so parallel guesses cannot exceed the limit. A session is a random 256-bit token in an `HttpOnly`, `SameSite=Strict` cookie, held in memory only (a restart signs everyone out), expiring after `SessionHours` (12), at most 20 at once.
+- **Page hardening.** HTML is built with escaping on every dynamic value, and there is no script anywhere. Responses carry a nonce-based `Content-Security-Policy` (`default-src 'none'`), `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and `Cache-Control: no-store`. Request bodies are limited to 2 KB, no server banner, "Open email" links use `rel="noopener noreferrer"`. Query values are parsed strictly: bad ones fall back to the defaults and dates are clamped to the last ten years. The page runs in the Production environment whatever `DOTNET_ENVIRONMENT` says, and an unexpected fault shows one plain line (details go to the log). A port that is already taken leaves the page off and does not stop mail processing; a missing passphrase does stop the app, by design.
+- **Transport.** Plain HTTP on the home network, port 8088, published by the compose file. Never forward it from the router. For use away from home, use a VPN.
+- **Later:** filters by sender and status.
+- **Image:** the final stage is now `mcr.microsoft.com/dotnet/aspnet:10.0` (the worker links against ASP.NET Core even with the page off).
+
 ## Deployment on TrueNAS
 
-The worker runs as a TrueNAS custom app from a Compose file. It has no published ports, runs as a non-root user, and only makes outbound connections (Graph, Google, Ollama, ntfy). Inference: on TrueNAS SCALE 24.10 and later, custom apps are Docker Compose based; check how your version takes a Compose YAML.
+The worker runs as a TrueNAS custom app from a Compose file. It publishes one port (8088, for the optional web page in phase 8, silent unless enabled), runs as a non-root user, and only makes outbound connections (Graph, Google, Ollama, ntfy). Inference: on TrueNAS SCALE 24.10 and later, custom apps are Docker Compose based; check how your version takes a Compose YAML.
 
 ### Dockerfile
 
@@ -767,8 +785,8 @@ COPY . .
 RUN dotnet publish src/MailReminder.Worker -c Release -o /out/worker \
  && dotnet publish src/MailReminder.Cli -c Release -o /out/cli
 
-FROM mcr.microsoft.com/dotnet/runtime:10.0
-# tesseract and pdftoppm added in phase 7
+FROM mcr.microsoft.com/dotnet/aspnet:10.0
+# aspnet (not runtime) since phase 8; tesseract and pdftoppm added in phase 7
 RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng poppler-utils \
  && rm -rf /var/lib/apt/lists/*
 RUN groupadd -g 568 apps && useradd -u 568 -g 568 -M -s /usr/sbin/nologin apps

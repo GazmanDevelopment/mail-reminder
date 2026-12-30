@@ -84,7 +84,7 @@ public sealed class MailPipeline(
         {
             var attempts = priorAttempts + 1;
             log.LogWarning("Message {Account}/{Id}: extraction failed ({Type}), attempt {Attempts}", mail.AccountId, id, ex.GetType().Name, attempts);
-            return new MessageCommit(new ProcessedMessage(mail.AccountId, mail.MessageId, MessageOutcome.Error, attempts, ex.GetType().Name), mail.ReceivedAt, []);
+            return new MessageCommit(new ProcessedMessage(mail.AccountId, mail.MessageId, MessageOutcome.Error, attempts, ex.GetType().Name), mail.ReceivedAt, [], SenderDomains.Of(mail.FromAddress));
         }
 
         if (extraction.Items.Count == 0) return Done(mail, MessageOutcome.NoItems);
@@ -100,7 +100,7 @@ public sealed class MailPipeline(
             // A bad item (a date the event builder cannot shape, a validator bug) must park this one message, not stall the account.
             var attempts = priorAttempts + 1;
             log.LogWarning("Message {Account}/{Id}: processing failed ({Type}), attempt {Attempts}", mail.AccountId, id, ex.GetType().Name, attempts);
-            return new MessageCommit(new ProcessedMessage(mail.AccountId, mail.MessageId, MessageOutcome.Error, attempts, ex.GetType().Name), mail.ReceivedAt, []);
+            return new MessageCommit(new ProcessedMessage(mail.AccountId, mail.MessageId, MessageOutcome.Error, attempts, ex.GetType().Name), mail.ReceivedAt, [], SenderDomains.Of(mail.FromAddress));
         }
     }
 
@@ -167,9 +167,9 @@ public sealed class MailPipeline(
                     : review ? MessageOutcome.Review
                     : MessageOutcome.Rejected;
         log.LogInformation("Message {Account}/{Id}: {Outcome} ({Items} items)", mail.AccountId, id, message, items.Count);
-        return new MessageCommit(new ProcessedMessage(mail.AccountId, mail.MessageId, message, 0, null), mail.ReceivedAt, items);
+        return new MessageCommit(new ProcessedMessage(mail.AccountId, mail.MessageId, message, 0, null), mail.ReceivedAt, items, SenderDomains.Of(mail.FromAddress));
     }
 
     private static MessageCommit Done(MailItem mail, MessageOutcome outcome) =>
-        new(new ProcessedMessage(mail.AccountId, mail.MessageId, outcome, 0, null), mail.ReceivedAt, []);
+        new(new ProcessedMessage(mail.AccountId, mail.MessageId, outcome, 0, null), mail.ReceivedAt, [], SenderDomains.Of(mail.FromAddress));
 }

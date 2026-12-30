@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="MailReminder.Core" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MailReminder.Core\MailReminder.Core.csproj" />
+  </ItemGroup>
+</Project>
