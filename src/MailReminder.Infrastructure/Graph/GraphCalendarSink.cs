@@ -78,17 +78,22 @@ public sealed class GraphCalendarSink(GraphClient graph, InviteesOptions invitee
     }
 
     /// <summary>Read-only: the id of an existing event carrying this key near this date, or null.</summary>
-    public async Task<string?> FindByKeyAsync(string key, DateTime eventStartLocal, CancellationToken ct)
+    public async Task<string?> FindByKeyAsync(string key, DateTime eventStartLocal, CancellationToken ct) =>
+        (await FindAllByKeyAsync(key, eventStartLocal, 1, ct)).FirstOrDefault();
+
+    /// <summary>Read-only: up to <paramref name="top"/> ids of events carrying this key near this date.</summary>
+    internal async Task<IReadOnlyList<string>> FindAllByKeyAsync(string key, DateTime eventStartLocal, int top, CancellationToken ct)
     {
         var from = eventStartLocal.AddDays(-LookupWindowDays).ToString("yyyy-MM-dd'T'00:00:00", System.Globalization.CultureInfo.InvariantCulture);
         var to = eventStartLocal.AddDays(LookupWindowDays + 1).ToString("yyyy-MM-dd'T'00:00:00", System.Globalization.CultureInfo.InvariantCulture);
         var filter = $"singleValueExtendedProperties/any(ep: ep/id eq '{ExtendedPropertyId}' and ep/value eq '{key.Replace("'", "''")}')"
                    + $" and start/dateTime ge '{from}' and start/dateTime lt '{to}'";
-        using var doc = await graph.GetAsync($"me/events?$filter={Uri.EscapeDataString(filter)}&$select=id&$top=1", ct);
-        if (!doc.RootElement.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.Array) return null;
+        using var doc = await graph.GetAsync($"me/events?$filter={Uri.EscapeDataString(filter)}&$select=id&$top={top}", ct);
+        var ids = new List<string>();
+        if (!doc.RootElement.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.Array) return ids;
         foreach (var e in value.EnumerateArray())
-            if (e.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String) return id.GetString();
-        return null;
+            if (e.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String && id.GetString() is { } s) ids.Add(s);
+        return ids;
     }
 
     internal static JsonObject BuildPayload(ReminderEvent evt, InviteesOptions invitees)

@@ -44,6 +44,11 @@ internal static class Cli
               Read-only. Asks Graph the duplicate-detection question for a made-up key, to prove the query works.
               Writes nothing.
 
+          calendar-selftest [--commit] [--config <file>]
+              Live check of calendar writes. With --commit (and only when Worker.DryRun is false in the settings it reads) it creates
+              ONE event with no attendees about 13 months ahead, checks that creating it twice makes one event, reads it back, deletes
+              it and confirms it is gone. Without --commit it only says what it would do.
+
           check-corpus <corpusDir>
               Load every .eml/.msg and check every expected.yaml. No model call; prints counts only.
 
@@ -74,6 +79,7 @@ internal static class Cli
                 "health" => await HealthCommand.RunAsync(opts),
                 "replay" => await ReplayCommand.RunAsync(opts, cts.Token),
                 "calendar-check" => await CalendarCheckCommand.RunAsync(opts, cts.Token),
+                "calendar-selftest" => await CalendarSelfTestCommand.RunAsync(opts, cts.Token),
                 _ => Fail($"Unknown command '{args[0]}'.\n\n{Usage}"),
             };
         }

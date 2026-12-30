@@ -12,7 +12,7 @@ public sealed class GraphException(HttpStatusCode status, string message) : Exce
 }
 
 /// <summary>
-/// Minimal REST client (GET and JSON POST) for Microsoft Graph and, with another base address, the Gmail API: bearer token, one refresh on 401, Retry-After on 429/503/504,
+/// Minimal REST client (GET, JSON POST and, for the calendar self-test only, DELETE) for Microsoft Graph and, with another base address, the Gmail API: bearer token, one refresh on 401, Retry-After on 429/503/504,
 /// and it will only ever send the token to the host it was configured for (links returned by Graph are not trusted
 /// blindly). A POST is retried like a GET, which is safe for event creation because every event carries a transactionId.
 /// </summary>
@@ -45,6 +45,10 @@ public sealed class GraphClient
     public Task<JsonDocument> PostJsonAsync(string urlOrPath, string jsonBody, CancellationToken ct, string? prefer = null) =>
         SendAsync(HttpMethod.Post, urlOrPath, jsonBody, ct, prefer);
 
+    /// <summary>DELETE. Used only by <see cref="CalendarSelfTest"/>, to remove the one event it created (a test enforces that).</summary>
+    public Task<JsonDocument> DeleteAsync(string urlOrPath, CancellationToken ct) =>
+        SendAsync(HttpMethod.Delete, urlOrPath, null, ct, null);
+
     private async Task<JsonDocument> SendAsync(HttpMethod method, string urlOrPath, string? jsonBody, CancellationToken ct, string? prefer)
     {
         var uri = Resolve(urlOrPath);
@@ -59,6 +63,8 @@ public sealed class GraphClient
 
             using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
 
+            if (method == HttpMethod.Delete && response.IsSuccessStatusCode)
+                return JsonDocument.Parse("{}");   // a successful DELETE has no body (204). Any other 204 still fails at the JSON parse below
             if (response.IsSuccessStatusCode)
                 return await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
 

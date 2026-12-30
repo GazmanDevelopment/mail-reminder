@@ -95,6 +95,15 @@ public sealed class MailSourceFactory(
         return new GraphCalendarSink(ClientFor(account), invitees.Value, loggers.CreateLogger<GraphCalendarSink>());
     }
 
+    /// <summary>The live self-test of calendar writes (`calendar-selftest`), on the account that holds the calendar. Null when there is none.</summary>
+    public CalendarSelfTest? CreateCalendarSelfTest()
+    {
+        var account = accounts.Value.Microsoft.FirstOrDefault(a => a.Id.Equals(calendar.Value.AccountId, StringComparison.OrdinalIgnoreCase));
+        if (account is null) return null;
+        var client = ClientFor(account);
+        return new CalendarSelfTest(client, new GraphCalendarSink(client, invitees.Value, loggers.CreateLogger<GraphCalendarSink>()), clock);
+    }
+
     public IReadOnlyList<IMailSource> CreateSources()
     {
         var sources = new List<IMailSource>();
