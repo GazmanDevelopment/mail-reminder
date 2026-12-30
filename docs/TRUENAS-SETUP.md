@@ -232,14 +232,24 @@ sudo docker exec mail-reminder tesseract --version
 sudo docker exec mail-reminder pdftoppm -v
 ```
 
-To prove a scanned PDF is read end to end, copy an email with a scanned PDF attachment into the container's temporary folder and run the extractor on it. The output shows the sender's domain and the extracted items only, never the email text:
+To prove a scanned PDF is read end to end, run the extractor on an email that has a scanned (image-only) PDF attached. Save that email as `.msg` (Outlook's Save As) or `.eml`. A phone scan, or a screenshot of a bill printed to PDF from an image, has no text layer. Use a bill you don't mind sitting on the NAS for a minute. The output shows the sender's domain and the extracted items only, never the email text.
+
+`docker cp` can't be used here: the container's `/tmp` is a tmpfs mount and its root is read-only. Put the file in `data/` instead, which the container can read at `/data`. `data/` is private to user 568, so copy to the NAS's `/tmp` first. From your PC (PowerShell):
 
 ```
-sudo docker cp scan.eml mail-reminder:/tmp/scan.eml
-sudo docker exec mail-reminder dotnet /app/cli/MailReminder.Cli.dll test-extract /tmp/scan.eml --config /app/worker/appsettings.Production.json
+scp .\scan.msg <nas-user>@<nas-host>:/tmp/scan.msg
 ```
 
-`attachments with text: 1` in the output means the scan was read. `0` with a text-layer-free PDF means OCR is not working: check the logs for `OCR is on but ... is not installed` or an OCR exit code. Delete the copy afterwards (`sudo docker exec mail-reminder rm /tmp/scan.eml`).
+Then on the NAS (use `scan.eml` throughout if you saved an `.eml`):
+
+```
+sudo mv /tmp/scan.msg /mnt/tank/apps/mail-reminder/data/scan.msg
+sudo chown 568:568 /mnt/tank/apps/mail-reminder/data/scan.msg
+sudo docker exec mail-reminder dotnet /app/cli/MailReminder.Cli.dll test-extract /data/scan.msg --config /app/worker/appsettings.Production.json
+sudo rm /mnt/tank/apps/mail-reminder/data/scan.msg
+```
+
+`attachments with text: 1` in the output means the scan was read, and the `Items:` lines show what the model found. `0` with a PDF that has no text layer means OCR is not working: check the logs for `OCR is on but ... is not installed` or an OCR exit code. The PDF must be a real attachment, not pasted into the body of the email. Tesseract here is English only, and a blurry photo reads worse than a clean scan.
 
 **Check the alerts and the digest** (only if you set `NtfyUrl`). From the NAS shell, `curl -d "test" <NtfyUrl>/<Topic>` (add `-H "Authorization: Bearer <token>"` if you use a token) should arrive on your phone. If it does not, the app's alerts will not either. The first digest arrives on the first cycle after `DigestTime`, so if you start the app after 07:30 you get one at once. The log line is `Daily digest sent for yyyy-MM-dd`; a refused one logs `ntfy returned HTTP <status>` and is retried the next cycle.
 
