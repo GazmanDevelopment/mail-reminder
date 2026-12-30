@@ -18,7 +18,8 @@ public sealed class CycleRunner(
     IOptions<WorkerOptions> worker,
     IOptions<RetentionOptions> retention,
     TimeProvider clock,
-    ILogger<CycleRunner> log)
+    ILogger<CycleRunner> log,
+    PollTracker? polls = null)
 {
     public const int UnauthorizedAlertThreshold = 3;
     public const int OutageAlertThreshold = 3;
@@ -66,6 +67,7 @@ public sealed class CycleRunner(
             try
             {
                 processed += await RunSourceAsync(source, state, byOutcome, ct);
+                polls?.RecordSuccess(source.AccountId);
                 _unauthorizedRuns.Remove(source.AccountId);
                 _failureRuns.Remove(source.AccountId);
             }
@@ -79,6 +81,7 @@ public sealed class CycleRunner(
             catch (ReauthenticationRequiredException ex)
             {
                 accountsFailed++;
+                polls?.RecordFailure(source.AccountId);
                 log.LogError("Account {Account} needs to sign in again (invalid_grant).", source.AccountId);
                 await AlertAsync($"reauth:{source.AccountId}", $"Sign in again: {source.AccountId}",
                     $"'{source.AccountId}' needs a person to sign in again. {ex.Message}", AlertPriority.High, ct);
@@ -86,6 +89,7 @@ public sealed class CycleRunner(
             catch (SourceUnauthorizedException ex)
             {
                 accountsFailed++;
+                polls?.RecordFailure(source.AccountId);
                 var runs = _unauthorizedRuns.GetValueOrDefault(source.AccountId) + 1;
                 _unauthorizedRuns[source.AccountId] = runs;
                 log.LogError("Account {Account} was refused (401) after a token refresh, {Runs} cycles in a row.", source.AccountId, runs);
@@ -96,6 +100,7 @@ public sealed class CycleRunner(
             {
                 // Includes HTTP timeouts, which surface as TaskCanceledException. Only a real shutdown stops the cycle.
                 accountsFailed++;
+                polls?.RecordFailure(source.AccountId);
                 log.LogError("Account {Account}: cycle failed ({Type}: {Message})", source.AccountId, ex.GetType().Name, ex.Message);
                 var runs = _failureRuns.GetValueOrDefault(source.AccountId) + 1;
                 _failureRuns[source.AccountId] = runs;

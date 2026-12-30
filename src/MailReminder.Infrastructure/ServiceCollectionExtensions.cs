@@ -34,6 +34,9 @@ public static class ServiceCollectionExtensions
         // Long-lived clients: recycle pooled connections so a DNS change is picked up without a restart.
         services.AddHttpClient(MailSourceFactory.GraphClientName)
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) });
+        // OCR for scanned PDFs (a no-op when Ocr.Enabled is false).
+        services.AddSingleton<Content.IProcessRunner, Content.ProcessRunner>();
+        services.AddSingleton<Content.IPdfOcr, Content.PdfOcr>();
         services.AddSingleton<MailSourceFactory>();
         services.AddSingleton<IEnumerable<IMailSource>>(sp => sp.GetRequiredService<MailSourceFactory>().CreateSources());
         services.AddSingleton<ICalendarSink>(sp => sp.GetRequiredService<MailSourceFactory>().CreateCalendarSink());

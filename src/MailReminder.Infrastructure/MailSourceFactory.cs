@@ -19,7 +19,8 @@ public sealed class MailSourceFactory(
     ISecretProvider secrets,
     IStateStore store,
     TimeProvider clock,
-    ILoggerFactory loggers)
+    ILoggerFactory loggers,
+    Content.IPdfOcr? ocr = null)
 {
     public const string GraphClientName = "graph";
     public const string GmailClientName = "gmail";
@@ -100,14 +101,14 @@ public sealed class MailSourceFactory(
         foreach (var account in accounts.Value.Microsoft)
         {
             var graph = ClientFor(account);
-            sources.Add(new GraphMailSource(account.Id, account.Folders, worker.Value.BackfillDays, graph, store, clock, loggers.CreateLogger<GraphMailSource>(), account.TrustedAuthservId));
+            sources.Add(new GraphMailSource(account.Id, account.Folders, worker.Value.BackfillDays, graph, store, clock, loggers.CreateLogger<GraphMailSource>(), account.TrustedAuthservId, ocr));
         }
         foreach (var g in accounts.Value.Gmail)
         {
             if (g.Mode.Equals("Imap", StringComparison.OrdinalIgnoreCase))
-                sources.Add(new ImapSource(g.Id, g.Address, g.Folders, worker.Value.BackfillDays, new MailKitImapConnector(), secrets, store, clock, loggers.CreateLogger<ImapSource>()));
+                sources.Add(new ImapSource(g.Id, g.Address, g.Folders, worker.Value.BackfillDays, new MailKitImapConnector(), secrets, store, clock, loggers.CreateLogger<ImapSource>(), ocr));
             else
-                sources.Add(new GmailApiSource(g.Id, g.Address, g.Labels, worker.Value.BackfillDays, CreateGmailClient(CreateGoogleTokenProvider(g)), store, clock, loggers.CreateLogger<GmailApiSource>()));
+                sources.Add(new GmailApiSource(g.Id, g.Address, g.Labels, worker.Value.BackfillDays, CreateGmailClient(CreateGoogleTokenProvider(g)), store, clock, loggers.CreateLogger<GmailApiSource>(), ocr));
         }
         return sources;
     }

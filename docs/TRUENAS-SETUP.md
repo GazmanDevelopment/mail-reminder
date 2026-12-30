@@ -1,8 +1,10 @@
 # Deploying MailReminder on TrueNAS
 
-This page takes you from an empty TrueNAS box to a worker polling your mailbox in shadow mode. The worker reads mail and records what it would do. While `Worker.DryRun` is `true` (the default) it writes nothing to any calendar. Section 8 covers switching on calendar writes, and no version sends invites yet.
+This page takes you from an empty TrueNAS box to a worker polling your mailbox in shadow mode, and then through the later steps: calendar writes (section 8), invites (section 8), Gmail accounts, OCR for scanned PDFs, the daily digest and JSON logs. The worker reads mail and records what it would do. While `Worker.DryRun` is `true` (the default) it writes nothing to any calendar, and no invite goes out until you switch a role on.
 
-What was tested: the same Dockerfile and compose settings (non-root user 568, read-only root filesystem, all capabilities dropped, 512 MB limit) were run on Docker Desktop, including sign-in, restarts and a mid-cycle kill. The TrueNAS-specific parts below (menu names, app naming) were written from documentation, not from a TrueNAS box, so treat the UI labels as a guide. They change between TrueNAS versions.
+**Already running an earlier version (v0.3.0 was the shadow-mode build)?** Skip to section 9a. It lists exactly what changed and what to do. This page was first written for v0.3.0 and has been brought up to v0.7.0.
+
+What was tested: the same Dockerfile and compose settings (non-root user 568, read-only root filesystem, all capabilities dropped) were run on Docker Desktop for the shadow-mode build, including sign-in, restarts and a mid-cycle kill. The OCR tools added in v0.7.0 (Tesseract and `pdftoppm`) have **not** been run yet: the unit tests use stand-ins for them. Section 6 has a short check that proves they work in your container. The TrueNAS-specific parts below (menu names, app naming) were written from documentation, not from a TrueNAS box, so treat the UI labels as a guide. They change between TrueNAS versions.
 
 ## 0. Before you start
 
@@ -15,7 +17,7 @@ What was tested: the same Dockerfile and compose settings (non-root user 568, re
   ```
 
   The reply should list `gemma4:12b-it-q8_0` (or whichever tag you configure). On the Ollama host, `OLLAMA_HOST=0.0.0.0` makes it listen on the LAN, and its firewall should allow the LAN only.
-- [ ] A release tag exists in Git (for example `v0.3.0`). You build from a tag, never from `main`.
+- [ ] A release tag exists in Git (this page uses `v0.7.0`). You build from a tag, never from `main`.
 - [ ] You know your pool name. The examples use `tank`. Change the paths if yours differs.
 
 ## 1. Create the dataset
@@ -38,7 +40,7 @@ What was tested: the same Dockerfile and compose settings (non-root user 568, re
    | `config/` | `appsettings.json` (your settings) | read-only |
    | `data/` | SQLite database, heartbeat file | read-write |
    | `keys/` | encrypted token cache, Data Protection key ring | read-write |
-   | `secrets/` | optional `ntfy-token.txt` | read-only |
+   | `secrets/` | optional `ntfy-token.txt`; for Gmail, `google-client.json` or `imap-<id>.txt` (see [GOOGLE-SETUP.md](GOOGLE-SETUP.md)) | read-only |
 
 5. **Do not share `data/` over SMB or NFS**, and do not put the database on a network mount. SQLite's write-ahead log does not behave on network file systems. Sharing `config/` is fine if you want to edit the settings file from your PC.
 6. User 568 is the `apps` user on TrueNAS SCALE. If your system uses a different id, use that id here and in the compose file's `user:` line.
@@ -89,7 +91,7 @@ Create `/mnt/tank/apps/mail-reminder/config/appsettings.json`, for example with 
     },
     "TrustedSenders": ["@<your dentist's domain>", "@<your GP's domain>"]
   },
-  "Alerts": { "NtfyUrl": "", "Topic": "" }
+  "Alerts": { "NtfyUrl": "", "Topic": "", "DigestEnabled": true, "DigestTime": "07:30" }
 }
 ```
 
@@ -105,6 +107,10 @@ Notes:
 
 Optional phone alerts: set `NtfyUrl` and `Topic`, and if your ntfy server needs a token, save it as `secrets/ntfy-token.txt` (`sudo chmod 600`). Without ntfy, alerts only appear in the log.
 
+**Daily digest.** Once a day, from `DigestTime` (07:30 Sydney time) on the first cycle after it, the app sends one short message to the same ntfy topic: how many messages it handled in the last 24 hours by outcome, how many review items are waiting (from the last 14 days), how many were parked after repeated failures, and any account that has not had a successful poll for over an hour or whose latest poll failed (it comes at high priority when there is one). It holds counts and your account ids from the config, nothing from any email. It is sent once per day even if the app restarts. Set `DigestEnabled` to `false` to turn it off. With no ntfy URL the digest is written to the log instead. `StaleAfterMinutes` (default 60) and `ReviewWindowDays` (default 14) change what counts as stale and as waiting.
+
+**Scanned PDFs.** The image includes Tesseract (English) and `pdftoppm`. A PDF attachment with no text layer is turned into page images and read by OCR: at most the first 5 pages, and 30 seconds in total for each file, and at most 3 scanned files per email. If OCR cannot read a file, that file counts as having no text and the email carries on. The `Ocr` section (`Enabled`, `MaxPages`, `TimeoutSeconds`, `MaxFilesPerMessage`, `Language`) can change this; it needs no entry unless you want to. The page images exist only in the container's temporary folder for a few seconds and are deleted straight away. OCR is on by default and needs nothing from you beyond the new image; set `"Ocr": { "Enabled": false }` to switch it off.
+
 ## 3. Get the image onto the NAS
 
 Choose **one** option. Option B is the safer default while the repository is private.
@@ -115,7 +121,7 @@ Works if the NAS can fetch the repository without credentials, which means a pub
 
 ```
 build:
-  context: https://github.com/<your-github-user>/mail-reminder.git#v0.3.0
+  context: https://github.com/<your-github-user>/mail-reminder.git#v0.7.0
   dockerfile: deploy/Dockerfile
 ```
 
@@ -127,8 +133,8 @@ For a private repository, use a read-only credential made for this one job: a **
 
 ```
 cd /mnt/tank/apps/mail-reminder
-sudo git clone --branch v0.3.0 --depth 1 https://github.com/<your-github-user>/mail-reminder.git src
-sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.3.0 src
+sudo git clone --branch v0.7.0 --depth 1 https://github.com/<your-github-user>/mail-reminder.git src
+sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.7.0 src
 ```
 
 If you cloned with a token in the URL, remove it from the stored remote straight away:
@@ -137,7 +143,7 @@ If you cloned with a token in the URL, remove it from the stored remote straight
 sudo git -C src remote set-url origin https://github.com/<your-github-user>/mail-reminder.git
 ```
 
-The first build downloads the .NET images and takes a few minutes. Check it with `sudo docker images mail-reminder`.
+The first build downloads the .NET images and, since v0.7.0, installs Tesseract and poppler from the Debian package archive, so it needs internet access and takes several minutes. Check it with `sudo docker images mail-reminder`.
 
 ## 4. Create the app
 
@@ -148,15 +154,15 @@ The first build downloads the .NET images and takes a few minutes. Check it with
    ```yaml
    services:
      mail-reminder:
-       image: mail-reminder:0.3.0
+       image: mail-reminder:0.7.0
        container_name: mail-reminder
        restart: unless-stopped
        user: "568:568"
        read_only: true
-       tmpfs: [/tmp]
+       tmpfs: ["/tmp:size=64m"]
        cap_drop: [ALL]
        security_opt: ["no-new-privileges:true"]
-       mem_limit: 512m
+       mem_limit: 768m
        environment:
          DOTNET_ENVIRONMENT: Production
          TZ: Australia/Sydney
@@ -192,7 +198,7 @@ The container will start and log "Sign in again" alerts. That is expected until 
    sudo docker exec -it mail-reminder dotnet /app/cli/MailReminder.Cli.dll auth microsoft --account ms-personal --config /app/worker/appsettings.Production.json
    ```
 
-3. It prints a short code and an address. Open the address in any browser, enter the code, and sign in as the account whose mail should be read. Approve the consent screen the first time.
+3. It prints a short code and an address. Open the address in any browser, enter the code, and sign in as the account whose mail should be read. Approve the consent screen the first time. It asks for four permissions: read your profile, read your mail, read and write your calendars, and stay signed in. "Read and write your calendars" is what lets calendar writes work later. Nothing is written until you switch `DryRun` off.
 4. Success prints `Signed in. The inbox has N messages.` The running worker picks the sign-in up at its next poll. No restart is needed.
 
 The token is stored encrypted in `keys/`. It survives restarts and upgrades. If the code expires (about 15 minutes), run the command again.
@@ -209,7 +215,7 @@ sudo docker logs --tail 40 mail-reminder
 
 Look for:
 
-- `Polling every 00:10:00 in shadow mode (no calendar writes)`
+- `Polling every 00:10:00 in shadow mode (no calendar writes)` (in live mode it reads `LIVE mode (calendar writes are ON)`)
 - `Cycle done: <N> messages, 0 accounts failed`. The first cycle reads the last 14 days (`BackfillDays`) and can take a few minutes because every candidate message goes through the model.
 - Later cycles show `Cycle done: 0 messages` when there is no new mail.
 
@@ -219,7 +225,25 @@ Also check:
 - **Files:** `data/` now holds `mailreminder.db` and `heartbeat`. `keys/` holds `msal-ms-personal.bin` and a `dp/` folder.
 - **Restart test:** restart the app from the UI. The next cycle should log `0 messages` and no sign-in alert, which shows the token and the database survived.
 
-The logs deliberately contain no subjects, bodies or addresses. They show account ids, short hashes of message ids, outcomes and error types.
+**Check the OCR tools** (v0.7.0 and later). Both commands should print a version:
+
+```
+sudo docker exec mail-reminder tesseract --version
+sudo docker exec mail-reminder pdftoppm -v
+```
+
+To prove a scanned PDF is read end to end, copy an email with a scanned PDF attachment into the container's temporary folder and run the extractor on it. The output shows the sender's domain and the extracted items only, never the email text:
+
+```
+sudo docker cp scan.eml mail-reminder:/tmp/scan.eml
+sudo docker exec mail-reminder dotnet /app/cli/MailReminder.Cli.dll test-extract /tmp/scan.eml --config /app/worker/appsettings.Production.json
+```
+
+`attachments with text: 1` in the output means the scan was read. `0` with a text-layer-free PDF means OCR is not working: check the logs for `OCR is on but ... is not installed` or an OCR exit code. Delete the copy afterwards (`sudo docker exec mail-reminder rm /tmp/scan.eml`).
+
+**Check the alerts and the digest** (only if you set `NtfyUrl`). From the NAS shell, `curl -d "test" <NtfyUrl>/<Topic>` (add `-H "Authorization: Bearer <token>"` if you use a token) should arrive on your phone. If it does not, the app's alerts will not either. The first digest arrives on the first cycle after `DigestTime`, so if you start the app after 07:30 you get one at once. The log line is `Daily digest sent for yyyy-MM-dd`; a refused one logs `ntfy returned HTTP <status>` and is retried the next cycle.
+
+The logs are one JSON object per line (`@t` time, `@m` message, `@l` level when it is not Information). They deliberately contain no subjects, bodies or addresses. They show account ids, short hashes of message ids, outcomes and error types. To read them as plain text instead, set `"Logging": { "Format": "text" }` in `appsettings.json`. Levels come from `Logging:LogLevel` as usual.
 
 ## 7. Shadow mode: what to review
 
@@ -247,14 +271,22 @@ Add anything the worker got wrong to your evaluation corpus with its correct ans
 Only do this when the shadow-mode review in section 7 looks right and your corpus numbers pass (precision at least 95%, every date exact, no wrong invites). Until then leave `Worker.DryRun` as `true`.
 
 1. Take a ZFS snapshot of the dataset.
+   Then, before switching, prove the calendar permission works. This is read-only and writes nothing:
+
+   ```
+   sudo docker exec mail-reminder dotnet /app/cli/MailReminder.Cli.dll calendar-check --config /app/worker/appsettings.Production.json
+   ```
+
+   If it reports that the calendar refused the request (HTTP 403), the sign-in does not include the calendar permission. Run the sign-in in section 5 again and approve the consent screen, then repeat the check.
 2. In `config/appsettings.json`, set `"Worker": { "DryRun": false }` and restart the app.
-3. The log shows `LIVE: calendar writes are ON` each cycle. Each new bill or appointment that reaches the model now creates one event in the calendar of `Calendar.AccountId`: Accepted items in the `Auto-Reminder` category, Review items in `Auto-Reminder: Review`. No invites are sent in this version.
+3. The log shows `LIVE: calendar writes are ON` each cycle. Each new bill or appointment that reaches the model now creates one event in the calendar of `Calendar.AccountId`: Accepted items in the `Auto-Reminder` category, Review items in `Auto-Reminder: Review`. With both `Invitees.*.Enabled` switches `false` (the default) no invites are sent.
 4. Check the first few events in Outlook: the date, the time zone, and a reminder at 09:00 for bills.
 5. To stop writing, set `DryRun` back to `true` and restart. Events already created stay. Delete them in Outlook, or filter by category.
 
 Notes:
 
 - Invites are a separate step: see "Turning on invites" below.
+- If the calendar keeps failing, the app raises an "account keeps failing" alert after three cycles in a row. A calendar write that keeps failing for the same message for six cycles starts counting attempts, and the message is parked after three. A 403 (permission) stops that account and alerts you after three cycles.
 - Mail already processed in shadow mode is not re-read, so only mail arriving after the switch gets events. To write one earlier message, run `replay --message <accountId:messageId> --commit` in the container, which writes only when `DryRun` is `false`. Without `--commit`, `replay` is a preview that changes nothing.
 - The first time you see them, Outlook shows the two categories without a colour. Give them colours once under Categories in Outlook. The app can't create them (that needs another permission).
 - A lost or restored database cannot cause duplicates: before creating, the app asks the calendar whether an event with the same key already exists.
@@ -285,9 +317,38 @@ An unknown DMARC result gives at most a "Suggested: invite ..." note in the even
 ## 9. Upgrading and rolling back
 
 1. Take a ZFS snapshot of `tank/apps/mail-reminder`. Database changes are forward-only.
-2. Option B: `git -C src fetch --tags`, `git -C src checkout <new tag>`, then build with a new tag, for example `-t mail-reminder:0.4.0`. Option A: change the tag in the `context:` line.
+2. Option B: `git -C src fetch --tags`, `git -C src checkout <new tag>`, then build with a new tag, for example `-t mail-reminder:0.8.0`. Option A: change the tag in the `context:` line.
 3. Edit the app's YAML: change the `image:` tag (and the build `context:` tag for Option A), then save to redeploy.
-4. Roll back by pointing the YAML at the previous tag. If the new version changed the database, roll back from the snapshot instead.
+4. Roll back by pointing the YAML at the previous tag. If the new version changed the database, roll back from the snapshot instead. The database is upgraded when the new version starts, so a rollback across versions should restore the snapshot rather than just point at the old image.
+
+### 9a. Upgrading from v0.3.0 (shadow mode) to v0.7.0
+
+Everything below is a one-off. Nothing here switches on calendar writes or invites, so after the upgrade the app still only watches.
+
+1. **Snapshot** `tank/apps/mail-reminder`.
+2. **Tag and build.** In the repository the tag `v0.7.0` must exist. Option B: `sudo git -C /mnt/tank/apps/mail-reminder/src fetch --tags && sudo git -C /mnt/tank/apps/mail-reminder/src checkout v0.7.0`, then `sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.7.0 src` from `/mnt/tank/apps/mail-reminder`. The build installs Tesseract and poppler, so it needs internet.
+3. **Change the app's YAML** (Apps > mail-reminder > Edit) in three places:
+   - `image: mail-reminder:0.7.0` (and the build `context:` tag for Option A);
+   - `tmpfs: ["/tmp:size=64m"]`, replacing `tmpfs: [/tmp]` (the OCR page images live there briefly);
+   - `mem_limit: 768m`, replacing `512m` (Tesseract needs headroom on a full page).
+4. **Settings file: nothing is required.** Every new setting has a default, and the existing file keeps working. The invite switches default to off, so a file that already holds `Spouse.Email` and `Work.Email` invites nobody. Optional additions you may want:
+   - `"Enabled": false` under `Invitees.Spouse` and `Invitees.Work` (documents the default);
+   - `Alerts.DigestEnabled` and `Alerts.DigestTime` (defaults: on, 07:30);
+   - the `Ocr` section (defaults: on, 5 pages, 30 seconds, 3 files per email).
+5. **Sign-in: nothing to do.** The stored sign-in already asks for the calendar permission, and it survives the upgrade. The check in section 8 (`calendar-check`) proves it before you ever switch `DryRun` off.
+6. **Database: upgraded automatically** on first start (a new `invited` column in `reminders`). Your existing shadow rows are kept. Take the snapshot first: it is your way back.
+7. **Check the log** for `Polling every 00:10:00 in shadow mode`, one clean `Cycle done`, and no options validation error. The log lines are now JSON, one object per line (section 6).
+8. **Run the OCR check and, if you use ntfy, the alert check** from section 6.
+9. **Then follow the sections in order, at your own pace:** the shadow review (section 7), going live (section 8), and invites (section 8, "Turning on invites"). Do not skip the week of clean calendar writes before invites.
+
+What changed since v0.3.0, in one list:
+
+| Version step | What it adds | What you must do |
+| --- | --- | --- |
+| Calendar writes | Events in your calendar, idempotent, only when `DryRun` is `false` | Section 8: `calendar-check`, snapshot, set `DryRun` to `false` |
+| Gmail (API and IMAP) | Gmail accounts as mail sources, read-only | [GOOGLE-SETUP.md](GOOGLE-SETUP.md), only if you want Gmail |
+| Invites | Spouse and work invites, behind `Invitees.*.Enabled`, sender checks | Section 8, "Turning on invites", only when ready |
+| Hardening | OCR for scanned PDFs, daily ntfy digest, JSON logs | New image, `tmpfs` and `mem_limit` in the YAML (step 3 above) |
 
 ## 10. Backup
 
@@ -307,6 +368,15 @@ An unknown DMARC result gives at most a "Suggested: invite ..." note in the even
 | Build fails fetching the repository | The repository is private and Option A has no credentials | Use Option B |
 | Times look wrong | `TZ` missing in the YAML | Set `TZ: Australia/Sydney` (or yours) |
 | Health stays `unhealthy` after 15 minutes | The worker is not completing cycles, or cannot write `/data/heartbeat` | Check the logs and the `data/` permissions |
+| Container restarts in a loop with an options error mentioning `TrustedSenders` | `Invitees.Work.Enabled` is `true` but `TrustedSenders` is empty (work invites need a trusted sender) | Add the senders, or set `Work.TrustedSendersOnly` to `false` if you really want any appointment |
+| Calendar alert or log: `The calendar refused the request (HTTP 403)` | The sign-in lacks the calendar permission | Repeat section 5 and approve the consent screen, then `calendar-check` |
+| No events appear after `DryRun` is `false` | Mail that arrived before the switch was already processed in shadow mode | Expected. Only new mail gets events. Use `replay --message <accountId:messageId> --commit` for one earlier message |
+| Log: `OCR is on but pdftoppm (or tesseract) is not installed` | The container is running an older image than v0.7.0 | Rebuild with the `v0.7.0` tag and update the `image:` line |
+| Log: `OCR stopped: ... ran out of time` or an exit code, for one PDF | A huge or damaged scan | Nothing to do: that file counts as having no text. Raise `Ocr.TimeoutSeconds` only if it happens often |
+| The container is killed and restarts (exit code 137) while reading a PDF | Out of memory | Check `mem_limit` is `768m` or higher |
+| Log: `ntfy returned HTTP 401` or `403` | The ntfy topic needs a token | Save it as `secrets/ntfy-token.txt` (`chmod 600`) and restart. The alert and digest are retried next cycle |
+| No digest arrives | `DigestEnabled` is `false`, no `NtfyUrl` (it goes to the log instead), or it is not yet `DigestTime` | Search the log for `Daily digest sent` |
+| The digest says an account is not polled or is failing | Its sign-in expired, Ollama is down, or the account keeps failing | Look at the alert for that account and the log; repeat section 5 for a sign-in problem |
 
 ## 12. Removing it
 

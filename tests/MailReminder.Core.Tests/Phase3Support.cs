@@ -44,6 +44,8 @@ public sealed class InMemoryStore : IStateStore
     public Task<ReminderRecord?> GetReminderAsync(string dedupeKey, CancellationToken ct) => Task.FromResult(Reminders.GetValueOrDefault(dedupeKey));
 
     public Task<int> PurgeAsync(DateTimeOffset now, int extractionDays, int messageLogDays, CancellationToken ct) { Purges++; return Task.FromResult(0); }
+    public DigestStats Stats { get; set; } = new(new Dictionary<MessageOutcome, int>(), 0, 0);
+    public Task<DigestStats> GetDigestStatsAsync(DateTimeOffset since, DateTimeOffset reviewSince, CancellationToken ct) => Task.FromResult(Stats);
 }
 
 public sealed class FakeExtractor(Func<ExtractionInput, ExtractionResult> respond) : IExtractor

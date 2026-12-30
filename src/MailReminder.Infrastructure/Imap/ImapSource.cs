@@ -62,13 +62,15 @@ public sealed class ImapSource : IMailSource
     private readonly IImapConnector _connector;
     private readonly ISecretProvider _secrets;
     private readonly IStateStore _store;
+    private readonly Content.IPdfOcr? _ocr;
     private readonly TimeProvider _clock;
     private readonly ILogger _log;
     private readonly Dictionary<string, string> _pending = [];
 
     public ImapSource(string accountId, string address, IReadOnlyList<string> folders, int backfillDays, IImapConnector connector,
-        ISecretProvider secrets, IStateStore store, TimeProvider clock, ILogger<ImapSource> log)
+        ISecretProvider secrets, IStateStore store, TimeProvider clock, ILogger<ImapSource> log, Content.IPdfOcr? ocr = null)
     {
+        _ocr = ocr;
         AccountId = accountId;
         _address = address;
         _folders = folders.Count > 0 ? folders : ["INBOX"];
@@ -136,7 +138,7 @@ public sealed class ImapSource : IMailSource
                     var id = MessageIdOf(message, name, folder.UidValidity, uid);
                     if (await _store.GetMessageAsync(AccountId, id, ct) is { IsFinal: true }) continue;
                     // The server's receipt time, not the sender-controlled Date header, resolves "tomorrow" and "next Tuesday".
-                    var mail = MailFileLoader.FromMime(message, id, _clock.GetUtcNow().UtcDateTime, AccountId, "imap", GmailApiSource.TrustedAuthservId);
+                    var mail = MailFileLoader.FromMime(message, id, _clock.GetUtcNow().UtcDateTime, AccountId, "imap", GmailApiSource.TrustedAuthservId, _ocr);
                     yield return info.InternalDate is { } receivedByServer ? mail with { ReceivedAt = receivedByServer } : mail;
                 }
                 _pending[name] = $"{folder.UidValidity}:{highest}";

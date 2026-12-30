@@ -228,6 +228,25 @@ public sealed class SqliteStateStore : IStateStore
         return total;
     }
 
+    public async Task<DigestStats> GetDigestStatsAsync(DateTimeOffset since, DateTimeOffset reviewSince, CancellationToken ct)
+    {
+        await using var conn = await OpenAsync(ct);
+        var outcomes = new Dictionary<MessageOutcome, int>();
+        await using (var c = Cmd(conn, "SELECT outcome, COUNT(*) FROM processed_messages WHERE processed_at >= $s GROUP BY outcome", ("$s", Iso(since))))
+        await using (var r = await c.ExecuteReaderAsync(ct))
+            while (await r.ReadAsync(ct))
+                if (Enum.TryParse<MessageOutcome>(r.GetString(0), out var outcome)) outcomes[outcome] = r.GetInt32(1);
+
+        await using var rc = Cmd(conn, "SELECT COUNT(*) FROM reminders WHERE status = $st AND created_at >= $r",
+            ("$st", ReminderStatus.Review.ToString()), ("$r", Iso(reviewSince)));
+        var review = Convert.ToInt32(await rc.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
+
+        await using var pc = Cmd(conn, "SELECT COUNT(*) FROM processed_messages WHERE outcome = $o AND attempts >= $a AND processed_at >= $s",
+            ("$o", MessageOutcome.Error.ToString()), ("$a", ProcessedMessage.MaxAttempts), ("$s", Iso(since)));
+        var parked = Convert.ToInt32(await pc.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
+        return new DigestStats(outcomes, review, parked);
+    }
+
     // ---------------- helpers ----------------
 
     private string Now() => Iso(_clock.GetUtcNow());

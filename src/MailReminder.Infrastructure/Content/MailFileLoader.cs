@@ -14,13 +14,13 @@ public static class MailFileLoader
         System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
     }
 
-    public static MailItem Load(string path)
+    public static MailItem Load(string path, IPdfOcr? ocr = null)
     {
         var ext = Path.GetExtension(path).ToLowerInvariant();
         return ext switch
         {
-            ".eml" => LoadEml(path),
-            ".msg" => LoadMsg(path),
+            ".eml" => LoadEml(path, ocr),
+            ".msg" => LoadMsg(path, ocr),
             _ => throw new NotSupportedException($"Unsupported mail file type '{ext}'. Use .eml or .msg."),
         };
     }
@@ -30,15 +30,16 @@ public static class MailFileLoader
 
     // ---------------- .eml ----------------
 
-    public static MailItem LoadEml(string path)
+    public static MailItem LoadEml(string path, IPdfOcr? ocr = null)
     {
         using var stream = File.OpenRead(path);
-        return FromMime(MimeMessage.Load(stream), Path.GetFileName(path), File.GetLastWriteTimeUtc(path));
+        return FromMime(MimeMessage.Load(stream), Path.GetFileName(path), File.GetLastWriteTimeUtc(path), ocr: ocr);
     }
 
     public static MailItem FromMime(MimeMessage message, string messageId, DateTime fallbackReceivedUtc,
-        string accountId = CorpusAccount, string sourceKind = "eml", string? trustedAuthservId = null)
+        string accountId = CorpusAccount, string sourceKind = "eml", string? trustedAuthservId = null, IPdfOcr? ocr = null)
     {
+        ocr = ocr?.ForMessage();   // one budget of scanned files per message
         var text = message.TextBody;
         if (string.IsNullOrWhiteSpace(text)) text = HtmlToText.Convert(message.HtmlBody);
 
@@ -57,7 +58,7 @@ public static class MailFileLoader
             {
                 using var ms = new MemoryStream();
                 mp.Content?.DecodeTo(ms);
-                var pdfText = PdfText.Extract(ms.ToArray());
+                var pdfText = PdfText.Extract(ms.ToArray(), ocr);
                 if (pdfText.Length > 0) attachments.Add(new AttachmentText(fileName ?? "attachment.pdf", pdfText));
             }
         }
@@ -77,8 +78,9 @@ public static class MailFileLoader
 
     // ---------------- .msg ----------------
 
-    public static MailItem LoadMsg(string path)
+    public static MailItem LoadMsg(string path, IPdfOcr? ocr = null)
     {
+        ocr = ocr?.ForMessage();
         using var msg = new Storage.Message(path, FileAccess.Read);
         var text = msg.BodyText;
         if (string.IsNullOrWhiteSpace(text)) text = HtmlToText.Convert(msg.BodyHtml);
@@ -96,7 +98,7 @@ public static class MailFileLoader
             }
             if (IsPdf(a.MimeType?.ToLowerInvariant() ?? "", name) && a.Data is { Length: > 0 } data)
             {
-                var pdfText = PdfText.Extract(data);
+                var pdfText = PdfText.Extract(data, ocr);
                 if (pdfText.Length > 0) attachments.Add(new AttachmentText(name, pdfText));
             }
         }

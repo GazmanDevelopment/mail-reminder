@@ -27,6 +27,7 @@ public static class ServiceCollectionExtensions
         Bind<InviteesOptions>(services, config, InviteesOptions.SectionName);
         Bind<AlertsOptions>(services, config, AlertsOptions.SectionName);
         Bind<RetentionOptions>(services, config, RetentionOptions.SectionName);
+        Bind<OcrOptions>(services, config, OcrOptions.SectionName);
         Bind<StorageOptions>(services, config, StorageOptions.SectionName);
 
         services.TryAddSingleton(TimeProvider.System);
@@ -34,6 +35,8 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IInvitePolicy, InvitePolicy>();
         services.TryAddSingleton<EventBuilder>();
         services.TryAddSingleton<MailPipeline>();
+        services.TryAddSingleton<PollTracker>();
+        services.TryAddSingleton<DailyDigest>();
         services.TryAddSingleton<CycleRunner>();
         return services;
     }

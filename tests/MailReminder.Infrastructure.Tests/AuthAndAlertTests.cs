@@ -155,12 +155,13 @@ public class NotifierTests
     }
 
     [Fact]
-    public async Task A_server_error_is_logged_and_not_thrown_so_alerting_never_breaks_a_cycle()
+    public async Task A_refused_alert_is_reported_to_the_caller_so_it_is_retried_and_not_counted_as_delivered()
     {
         var h = new CapturingHandler { Status = HttpStatusCode.InternalServerError };
         var n = new NtfyNotifier(new HttpClient(h), Options.Create(new AlertsOptions { NtfyUrl = "https://ntfy.example", Topic = "t" }),
             new StubSecrets(null), NullLogger<NtfyNotifier>.Instance);
-        await n.SendAsync("t", "m", AlertPriority.Low, default);
+        var ex = await Should.ThrowAsync<HttpRequestException>(() => n.SendAsync("t", "m", AlertPriority.Low, default));
+        ex.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
     }
 
     [Fact]
@@ -225,6 +226,9 @@ public class WiringTests
         sp.GetRequiredService<IModelHost>().ShouldNotBeNull();
         sp.GetRequiredService<ICalendarSink>().ShouldBeOfType<GraphCalendarSink>();   // the only thing that can write a calendar
         sp.GetRequiredService<MailPipeline>().ShouldNotBeNull();
+        sp.GetRequiredService<DailyDigest>().ShouldNotBeNull();                       // phase 7: the worker asks it once per cycle
+        sp.GetRequiredService<MailReminder.Infrastructure.Content.IPdfOcr>().ShouldBeOfType<MailReminder.Infrastructure.Content.PdfOcr>();
+        sp.GetRequiredService<PollTracker>().ShouldBeSameAs(sp.GetRequiredService<PollTracker>());
         sp.GetRequiredService<IAlertNotifier>().ShouldBeOfType<LogOnlyNotifier>();   // no ntfy configured
         var sources = sp.GetRequiredService<IEnumerable<IMailSource>>().ToList();
         sources.Select(s => s.AccountId).ShouldBe(["ms-personal", "gmail-1"]);

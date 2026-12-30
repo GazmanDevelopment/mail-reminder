@@ -18,7 +18,7 @@ public static class TestExtractCommand
         var config = CliHost.BuildConfig(opts.Config, opts.Models.FirstOrDefault());
         await using var sp = CliHost.BuildServices(config);
 
-        var mail = MailFileLoader.Load(path);
+        var mail = MailFileLoader.Load(path, sp.GetRequiredService<IPdfOcr>());
         var tz = TimeZoneInfo.FindSystemTimeZoneById(sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<MailReminder.Core.WorkerOptions>>().Value.TimeZone);
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(mail.ReceivedAt, tz).DateTime);
 

@@ -307,12 +307,53 @@ public sealed class AlertsOptions : IValidatableObject
     public string NtfyUrl { get; set; } = "";
     public string Topic { get; set; } = "";
 
+    /// <summary>One summary a day: counts by outcome, review items waiting, accounts that have not polled lately.</summary>
+    public bool DigestEnabled { get; set; } = true;
+    /// <summary>Local time (Worker.TimeZone, HH:mm) from which the day's digest is sent. It is sent once a day, on the first cycle after this time.</summary>
+    public string DigestTime { get; set; } = "07:30";
+    /// <summary>An account whose last successful poll is older than this is flagged in the digest.</summary>
+    public int StaleAfterMinutes { get; set; } = 60;
+    /// <summary>Review items newer than this many days count as waiting for a look.</summary>
+    public int ReviewWindowDays { get; set; } = 14;
+
     public IEnumerable<ValidationResult> Validate(ValidationContext context)
     {
+        if (!TimeOnly.TryParseExact(DigestTime, "HH:mm", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out _))
+            yield return OptionRules.Error(nameof(DigestTime), "DigestTime must be a 24-hour time such as 07:30.");
+        if (StaleAfterMinutes < 1) yield return OptionRules.Error(nameof(StaleAfterMinutes), "StaleAfterMinutes must be at least 1.");
+        if (ReviewWindowDays < 1) yield return OptionRules.Error(nameof(ReviewWindowDays), "ReviewWindowDays must be at least 1.");
         if (string.IsNullOrWhiteSpace(NtfyUrl)) yield break;   // alerts then go to the log only
         if (!Uri.TryCreate(NtfyUrl, UriKind.Absolute, out var u) || (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps))
             yield return OptionRules.Error(nameof(NtfyUrl), "NtfyUrl must be an absolute http(s) URL.");
         if (string.IsNullOrWhiteSpace(Topic)) yield return OptionRules.Error(nameof(Topic), "Topic is required when NtfyUrl is set.");
+    }
+}
+
+/// <summary>Text from scanned (image-only) PDF attachments, read with the Tesseract command line tool.</summary>
+public sealed class OcrOptions : IValidatableObject
+{
+    public const string SectionName = "Ocr";
+    public bool Enabled { get; set; } = true;
+    /// <summary>Command names or full paths. Both are installed in the container image. If either is missing the file is treated as having no text.</summary>
+    public string TesseractPath { get; set; } = "tesseract";
+    public string PdfToPpmPath { get; set; } = "pdftoppm";
+    /// <summary>Tesseract language pack, for example "eng".</summary>
+    public string Language { get; set; } = "eng";
+    /// <summary>The whole job for one file (page images and recognition together).</summary>
+    public int TimeoutSeconds { get; set; } = 30;
+    public int MaxPages { get; set; } = 5;
+    /// <summary>Scanned PDFs read per message. Further ones in the same message are skipped, so one message can hold the poll for at most this many timeouts.</summary>
+    public int MaxFilesPerMessage { get; set; } = 3;
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext context)
+    {
+        if (MaxFilesPerMessage is < 1 or > 20) yield return OptionRules.Error(nameof(MaxFilesPerMessage), "MaxFilesPerMessage must be between 1 and 20.");
+        if (string.IsNullOrWhiteSpace(TesseractPath)) yield return OptionRules.Error(nameof(TesseractPath), "TesseractPath is required.");
+        if (string.IsNullOrWhiteSpace(PdfToPpmPath)) yield return OptionRules.Error(nameof(PdfToPpmPath), "PdfToPpmPath is required.");
+        if (!System.Text.RegularExpressions.Regex.IsMatch(Language ?? "", "^[a-z]{3}(_[A-Za-z]+)?(\\+[a-z]{3}(_[A-Za-z]+)?)*\\z"))
+            yield return OptionRules.Error(nameof(Language), "Language must be Tesseract language codes such as eng or eng+fra.");
+        if (TimeoutSeconds is < 1 or > 300) yield return OptionRules.Error(nameof(TimeoutSeconds), "TimeoutSeconds must be between 1 and 300.");
+        if (MaxPages is < 1 or > 20) yield return OptionRules.Error(nameof(MaxPages), "MaxPages must be between 1 and 20.");
     }
 }
 

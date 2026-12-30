@@ -106,7 +106,12 @@ public interface IStateStore
     Task<CommitResult> CommitMessageAsync(MessageCommit commit, CancellationToken ct);
     Task<ReminderRecord?> GetReminderAsync(string dedupeKey, CancellationToken ct);
     Task<int> PurgeAsync(DateTimeOffset now, int extractionDays, int messageLogDays, CancellationToken ct);
+    /// <summary>Counts for the daily digest: messages finished since <paramref name="since"/> by outcome, and review items created since <paramref name="reviewSince"/>.</summary>
+    Task<DigestStats> GetDigestStatsAsync(DateTimeOffset since, DateTimeOffset reviewSince, CancellationToken ct);
 }
+
+/// <summary>Numbers only. No email text and no ids ever reach the digest.</summary>
+public sealed record DigestStats(IReadOnlyDictionary<MessageOutcome, int> Outcomes, int ReviewWaiting, int Parked);
 
 // ---------------- paths ----------------
 

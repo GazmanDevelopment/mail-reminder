@@ -1,17 +1,17 @@
 services:
   mail-reminder:
     build:
-      context: https://github.com/GazmanDevelopment/mail-reminder.git#v0.3.0
+      context: https://github.com/GazmanDevelopment/mail-reminder.git#v0.7.0
       dockerfile: deploy/Dockerfile
-    image: mail-reminder:0.3.0
+    image: mail-reminder:0.7.0
     container_name: mail-reminder
     restart: unless-stopped
     user: "568:568"
     read_only: true
-    tmpfs: [/tmp]
+    tmpfs: ["/tmp:size=64m"]   # OCR page images live here for a few seconds at a time
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 512m
+    mem_limit: 768m   # tesseract needs headroom on a full page
     environment:
       DOTNET_ENVIRONMENT: Production
       TZ: Australia/Sydney

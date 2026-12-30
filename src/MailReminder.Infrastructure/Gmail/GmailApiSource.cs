@@ -27,6 +27,7 @@ public sealed class GmailApiSource : IMailSource, IReplayableSource
     private readonly int _backfillDays;
     private readonly GraphClient _api;
     private readonly IStateStore _store;
+    private readonly Content.IPdfOcr? _ocr;
     private readonly TimeProvider _clock;
     private readonly ILogger _log;
     private string? _pendingHistoryId;
@@ -40,8 +41,9 @@ public sealed class GmailApiSource : IMailSource, IReplayableSource
     };
 
     public GmailApiSource(string accountId, string address, IReadOnlyList<string> labels, int backfillDays, GraphClient api,
-        IStateStore store, TimeProvider clock, ILogger<GmailApiSource> log)
+        IStateStore store, TimeProvider clock, ILogger<GmailApiSource> log, Content.IPdfOcr? ocr = null)
     {
+        _ocr = ocr;
         AccountId = accountId;
         _address = address;
         _labels = labels.Count > 0 ? labels : ["INBOX"];
@@ -198,7 +200,7 @@ public sealed class GmailApiSource : IMailSource, IReplayableSource
 
             var received = long.TryParse(Str(root, "internalDate"), NumberStyles.None, CultureInfo.InvariantCulture, out var ms)
                 ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : _clock.GetUtcNow();
-            var mail = MailFileLoader.FromMime(message, id, received.UtcDateTime, AccountId, "gmail", TrustedAuthservId);
+            var mail = MailFileLoader.FromMime(message, id, received.UtcDateTime, AccountId, "gmail", TrustedAuthservId, _ocr);
             return mail with { ReceivedAt = received };
         }
     }

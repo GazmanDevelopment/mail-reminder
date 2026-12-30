@@ -7,6 +7,7 @@
     <PackageReference Include="PdfPig" />
     <PackageReference Include="HtmlAgilityPack" />
     <PackageReference Include="Polly.Core" />
+    <PackageReference Include="Serilog.Formatting.Compact" />
     <PackageReference Include="YamlDotNet" />
     <PackageReference Include="Microsoft.Extensions.Http" />
     <PackageReference Include="Microsoft.Data.Sqlite" />

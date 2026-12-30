@@ -19,6 +19,7 @@ public sealed class GraphMailSource : IMailSource, IReplayableSource
 
     private readonly GraphClient _graph;
     private readonly IStateStore _store;
+    private readonly Content.IPdfOcr? _ocr;
     private readonly IReadOnlyList<string> _folders;
     private readonly int _backfillDays;
     private readonly TimeProvider _clock;
@@ -35,8 +36,9 @@ public sealed class GraphMailSource : IMailSource, IReplayableSource
     private readonly string? _trustedAuthservId;
 
     public GraphMailSource(string accountId, IReadOnlyList<string> folders, int backfillDays, GraphClient graph, IStateStore store,
-        TimeProvider clock, ILogger<GraphMailSource> log, string? trustedAuthservId = null)
+        TimeProvider clock, ILogger<GraphMailSource> log, string? trustedAuthservId = null, Content.IPdfOcr? ocr = null)
     {
+        _ocr = ocr;
         _trustedAuthservId = string.IsNullOrWhiteSpace(trustedAuthservId) ? null : trustedAuthservId.Trim();
         AccountId = accountId;
         _folders = folders.Count > 0 ? folders : ["Inbox"];
@@ -212,6 +214,7 @@ public sealed class GraphMailSource : IMailSource, IReplayableSource
     private async Task<bool> ReadAttachmentsAsync(string messageId, List<AttachmentText> into, CancellationToken ct)
     {
         var calendar = false;
+        var ocr = _ocr?.ForMessage();   // one budget of scanned files per message
         JsonDocument list;
         try { list = await _graph.GetAsync($"me/messages/{Uri.EscapeDataString(messageId)}/attachments?$select=id,name,contentType,size", ct); }
         catch (GraphException ex)
@@ -244,7 +247,7 @@ public sealed class GraphMailSource : IMailSource, IReplayableSource
             using var __ = one;
             if (Str(one.RootElement, "contentBytes") is not { } b64) continue;
             string pdfText;
-            try { pdfText = PdfText.Extract(Convert.FromBase64String(b64)); }
+            try { pdfText = PdfText.Extract(Convert.FromBase64String(b64), ocr); }
             catch (FormatException) { continue; }
             if (pdfText.Length > 0) into.Add(new AttachmentText(name, pdfText));
         }

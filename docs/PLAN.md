@@ -742,6 +742,12 @@ heartbeat file. Enforce retention. Add structured logging (Serilog to console, J
 message ids and hashes only.
 ```
 
+How phase 7 behaves, as built:
+
+- **Retention and the healthcheck were already done.** Phase 3 added the retention purge (after every complete cycle) and the heartbeat file with the container healthcheck, and phase 7 left them as they were.
+- **OCR.** A PDF whose text layer has fewer than 20 visible characters is treated as scanned. `pdftoppm` (poppler-utils) renders the first `Ocr.MaxPages` (5) pages as grayscale PNGs no wider than 1800 pixels, and `tesseract` reads each. One 30-second budget (`Ocr.TimeoutSeconds`) covers the whole file, and a command that overruns it is killed with its children. The commands run without a shell, with arguments as a list, one thread, and the PDF written to a private folder under `/tmp` that is always deleted. A file PdfPig cannot open at all (corrupt, truncated, password protected) is not a scan and starts no process. At most `Ocr.MaxFilesPerMessage` (3) scanned files are read per message, so one message holds the poll for at most three budgets. A missing tool, a timeout or a bad exit code means "no text" for that attachment, never a failed message, and the log names the tool and the exit code, never the recognised text. The result is capped at 200,000 characters and is as untrusted as any other attachment text. It works for Microsoft, Gmail API and IMAP mail, and for `test-extract`; the eval does not use it so results stay repeatable. The compose file gives `/tmp` a 64 MB limit and the container 768 MB for this.
+- **Daily digest.** `DailyDigest` runs after each cycle and sends one ntfy message per local day, from `Alerts.DigestTime` (07:30) in the worker time zone: message counts by outcome for 24 hours, review items from the last `ReviewWindowDays` (14), messages parked after 3 failed attempts, accounts with no successful poll for over `StaleAfterMinutes` (60), and the mode (shadow or live). High priority when an account is stale or its latest poll failed. A digest that ntfy refuses (non-2xx) is not recorded as sent, and `NtfyNotifier` now throws on a refusal so the cycle runner's alerts are retried the next cycle too. The date of the last digest is stored in the database, so a restart or a failed send never produces a second one on the same day (a failed send is retried next cycle). It holds counts and configured account names only. "Last successful poll" is tracked in memory since the app started, so a freshly started app counts from its start time.
+- **Logging.** Serilog writes one compact JSON object per line to the console (`Logging:Format` `text` gives a plain line). Levels and per-category overrides come from `Logging:LogLevel`. A test fails if any log call in the source mentions a subject, body, sender, attachment or excerpt member.
 - [ ] Revoking the Microsoft token sends an alert within one cycle
 - [ ] Stopping Ollama marks messages pending, not processed, and they're picked up after it returns
 - [ ] A scanned PDF bill is extracted
@@ -760,8 +766,8 @@ RUN dotnet publish src/MailReminder.Worker -c Release -o /out/worker \
  && dotnet publish src/MailReminder.Cli -c Release -o /out/cli
 
 FROM mcr.microsoft.com/dotnet/runtime:10.0
-# tesseract added in phase 7
-RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng \
+# tesseract and pdftoppm added in phase 7
+RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng poppler-utils \
  && rm -rf /var/lib/apt/lists/*
 RUN groupadd -g 568 apps && useradd -u 568 -g 568 -M -s /usr/sbin/nologin apps
 COPY --from=build /out /app

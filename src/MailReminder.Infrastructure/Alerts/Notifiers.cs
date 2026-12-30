@@ -34,7 +34,12 @@ public sealed class NtfyNotifier(HttpClient http, IOptions<AlertsOptions> option
 
         using var response = await http.SendAsync(request, ct);
         if (!response.IsSuccessStatusCode)
+        {
+            // Thrown, so the caller knows the alert was not delivered: the cycle runner then retries it next cycle (its cooldown only
+            // starts after a delivered alert) and the daily digest is not marked as sent.
             log.LogWarning("ntfy returned HTTP {Status}", (int)response.StatusCode);
+            throw new HttpRequestException($"ntfy returned HTTP {(int)response.StatusCode}", null, response.StatusCode);
+        }
     }
 
     private static string AsciiOnly(string s) => new(s.Select(c => c is >= ' ' and <= '~' ? c : '?').ToArray());

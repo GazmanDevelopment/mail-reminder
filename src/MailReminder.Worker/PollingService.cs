@@ -9,6 +9,7 @@ namespace MailReminder.Worker;
 public sealed class PollingService(
     CycleRunner runner,
     SqliteStateStore store,
+    DailyDigest digest,
     IOptions<WorkerOptions> worker,
     IHostApplicationLifetime lifetime,
     ILogger<PollingService> log) : BackgroundService
@@ -17,11 +18,15 @@ public sealed class PollingService(
     {
         await store.MigrateAsync(ct);
 
-        log.LogInformation("Polling every {Interval} in shadow mode (no calendar writes)", worker.Value.PollInterval);
+        log.LogInformation("Polling every {Interval} in {Mode}", worker.Value.PollInterval, worker.Value.DryRun ? "shadow mode (no calendar writes)" : "LIVE mode (calendar writes are ON)");
         using var timer = new PeriodicTimer(worker.Value.PollInterval);
         do
         {
-            try { await runner.RunOnceAsync(ct); }
+            try
+            {
+                await runner.RunOnceAsync(ct);
+                await digest.MaybeSendAsync(ct);   // after the cycle, so the day's numbers include it
+            }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (ModelNotInstalledException ex)
             {
