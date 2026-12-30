@@ -9,10 +9,13 @@ public sealed record SelfTestStep(string Name, bool Ok, string Detail);
 /// <summary>
 /// A live check of calendar writes against the real calendar, run by hand (`calendar-selftest --commit`, and only with
 /// <c>Worker.DryRun</c> false). It creates ONE harmless event with no attendees, far in the future, and always removes it again:
-/// create, find it by its key, try to create it again (must not duplicate), read it back (no attendees), delete it, confirm it is gone.
+/// create (with the configured appointment reminder), find it by its key, try to create it again (must not duplicate), read it back
+/// (no attendees, and the reminder was stored as asked), delete it, confirm it is gone.
 /// It only ever deletes the event it created (by the id Graph returned) and any other event that carries its own random key.
 /// </summary>
-public sealed class CalendarSelfTest(GraphClient graph, GraphCalendarSink sink, TimeProvider clock, Func<TimeSpan, CancellationToken, Task>? delay = null)
+public sealed class CalendarSelfTest(
+    GraphClient graph, GraphCalendarSink sink, TimeProvider clock, Func<TimeSpan, CancellationToken, Task>? delay = null,
+    int reminderMinutes = 10080)
 {
     public const string Subject = "MailReminder self-test (safe to delete)";
     /// <summary>Graph's filtered queries can lag a write by a moment, so a find or "is it gone" check is repeated a few times before it fails.</summary>
@@ -30,9 +33,9 @@ public sealed class CalendarSelfTest(GraphClient graph, GraphCalendarSink sink, 
         }
 
         var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("selftest|" + Guid.NewGuid().ToString("N"))));
-        var start = clock.GetUtcNow().UtcDateTime.Date.AddDays(400).AddHours(3);   // about 13 months away, 03:00: no reminder can ever fire
+        var start = clock.GetUtcNow().UtcDateTime.Date.AddDays(400).AddHours(3);   // about 13 months away, 03:00: the event is deleted straight away anyway
         var evt = new ReminderEvent(key, ItemKind.Appointment, Subject, start, start.AddMinutes(15), false, "Australia/Sydney",
-            EventShowAs.Free, 0, [], "Created and deleted by the MailReminder calendar self-test. Nobody is invited.", null, []);
+            EventShowAs.Free, reminderMinutes, [], "Created and deleted by the MailReminder calendar self-test. Nobody is invited.", null, []);
 
         string? createdId = null;
         try
@@ -54,11 +57,17 @@ public sealed class CalendarSelfTest(GraphClient graph, GraphCalendarSink sink, 
                 again.Status == CalendarWriteStatus.AlreadyExists && again.EventId == createdId && afterAgain.Count == 1,
                 $"status {again.Status}, {afterAgain.Count} event(s) now carry the key");
 
-            using var read = await graph.GetAsync($"me/events/{Uri.EscapeDataString(createdId!)}?$select=subject,attendees,isAllDay,showAs", ct);
+            using var read = await graph.GetAsync($"me/events/{Uri.EscapeDataString(createdId!)}?$select=subject,attendees,isAllDay,showAs,isReminderOn,reminderMinutesBeforeStart", ct);
             var root = read.RootElement;
             var attendees = root.TryGetProperty("attendees", out var a) && a.ValueKind == JsonValueKind.Array ? a.GetArrayLength() : -1;
             var subject = root.TryGetProperty("subject", out var s) ? s.GetString() : null;
             Add("The event has no attendees, so no invitation was sent", attendees == 0 && subject == Subject, $"{attendees} attendee(s)");
+
+            // Outlook publishes no limit for the reminder, so check on the real calendar that a value like one week is kept as sent.
+            var on = root.TryGetProperty("isReminderOn", out var r) && r.ValueKind == JsonValueKind.True;
+            var stored = root.TryGetProperty("reminderMinutesBeforeStart", out var m) && m.ValueKind == JsonValueKind.Number && m.TryGetInt32(out var n) ? n : (int?)null;
+            Add($"The calendar kept the {reminderMinutes}-minute reminder", on == (reminderMinutes > 0) && (reminderMinutes == 0 || stored == reminderMinutes),
+                $"reminder {(on ? "on" : "off")}, {(stored is null ? "no value" : stored + " minutes")} stored");
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {

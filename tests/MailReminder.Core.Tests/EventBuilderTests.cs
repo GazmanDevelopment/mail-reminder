@@ -78,13 +78,32 @@ public class EventBuilderTests
         e.Start.ShouldBe(new DateTime(2027, 1, 16, 10, 30, 0));
         e.End.ShouldBe(new DateTime(2027, 1, 16, 11, 15, 0));
         e.ShowAs.ShouldBe(EventShowAs.Busy);
-        e.ReminderMinutesBeforeStart.ShouldBe(1440);
+        e.ReminderMinutesBeforeStart.ShouldBe(10080);   // one week
         e.Location.ShouldBe("12 Example St");
         e.TimeZone.ShouldBe("Australia/Sydney");
     }
 
-    [Fact] public void Appointment_without_an_end_lasts_60_minutes() =>
-        Build(ValidAppt(new DateTime(2027, 1, 16, 10, 30, 0))).End.ShouldBe(new DateTime(2027, 1, 16, 11, 30, 0));
+    [Fact] public void Appointment_without_an_end_lasts_30_minutes_by_default() =>
+        Build(ValidAppt(new DateTime(2027, 1, 16, 10, 30, 0))).End.ShouldBe(new DateTime(2027, 1, 16, 11, 0, 0));
+
+    [Theory]
+    [InlineData("15", 15)]
+    [InlineData("60", 60)]
+    [InlineData("1440", 1440)]
+    public void Default_appointment_length_follows_config(string setting, int minutes) =>
+        Build(ValidAppt(new DateTime(2027, 1, 16, 10, 30, 0)), null, ("Calendar:DefaultAppointmentMinutes", setting))
+            .End.ShouldBe(new DateTime(2027, 1, 16, 10, 30, 0).AddMinutes(minutes));
+
+    [Fact] public void An_explicit_end_beats_the_default_length() =>
+        Build(ValidAppt(new DateTime(2027, 1, 16, 10, 30, 0), new DateTime(2027, 1, 16, 12, 0, 0)), null, ("Calendar:DefaultAppointmentMinutes", "15"))
+            .End.ShouldBe(new DateTime(2027, 1, 16, 12, 0, 0));
+
+    [Fact] public void The_default_length_does_not_touch_all_day_or_bill_events()
+    {
+        var allDay = Build(ValidAppt(new DateTime(2027, 1, 16), null, allDay: true), null, ("Calendar:DefaultAppointmentMinutes", "15"));
+        allDay.End.ShouldBe(new DateTime(2027, 1, 17));
+        Build(ValidBill(), null, ("Calendar:DefaultAppointmentMinutes", "15")).End.ShouldBe(new DateTime(2027, 1, 16));
+    }
 
     [Fact] public void All_day_appointment_without_an_end_lasts_one_day()
     {
@@ -92,6 +111,19 @@ public class EventBuilderTests
         e.IsAllDay.ShouldBeTrue();
         e.End.ShouldBe(new DateTime(2027, 1, 17));
     }
+
+    [Fact] public void Built_in_appointment_reminder_default_is_one_week() =>
+        new CalendarOptions().AppointmentReminderMinutes.ShouldBe(10080);
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("10080")]
+    [InlineData("40320")]
+    public void Appointment_reminder_accepts_the_allowed_range(string minutes) =>
+        Should.NotThrow(() => Build(ValidAppt(new DateTime(2027, 1, 16, 10, 30, 0)), null, ("Calendar:AppointmentReminderMinutes", minutes)));
+
+    [Fact] public void The_appointment_reminder_setting_does_not_change_bill_reminders() =>
+        Build(ValidBill(), null, ("Calendar:AppointmentReminderMinutes", "60")).ReminderMinutesBeforeStart.ShouldBe(2340);
 
     [Fact] public void Appointment_reminder_follows_config() =>
         Build(ValidAppt(new DateTime(2027, 1, 16, 10, 30, 0)), null, ("Calendar:AppointmentReminderMinutes", "60")).ReminderMinutesBeforeStart.ShouldBe(60);

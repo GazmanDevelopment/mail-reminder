@@ -24,7 +24,7 @@ public static class TestData
         "Microsoft": [ { "Id": "ms-personal", "ClientId": "00000000-0000-0000-0000-000000000000", "Folders": ["Inbox"] } ],
         "Gmail": [ { "Id": "gmail-1", "Address": "me@example.com", "Mode": "Api", "Labels": ["INBOX"] }, { "Id": "gmail-2", "Address": "other@example.com", "Mode": "Imap", "Folders": ["INBOX"] } ]
       },
-      "Calendar": { "AccountId": "ms-personal", "Category": "Auto-Reminder", "ReviewCategory": "Auto-Reminder: Review", "BillReminderDaysBefore": 2, "BillReminderTime": "09:00", "AppointmentReminderMinutes": 1440 },
+      "Calendar": { "AccountId": "ms-personal", "Category": "Auto-Reminder", "ReviewCategory": "Auto-Reminder: Review", "BillReminderDaysBefore": 2, "BillReminderTime": "09:00", "AppointmentReminderMinutes": 10080, "DefaultAppointmentMinutes": 30 },
       "Filters": { "OwnAddresses": ["me@example.com"], "IgnoreSenders": ["@newsletter.example"], "BillSenders": ["@energy.example"], "AppointmentSenders": ["@dentist.example"], "Keywords": ["due date", "invoice", "appointment"] },
       "Validation": { "ReviewBelowConfidence": 0.7, "RejectBelowConfidence": 0.4, "MaxDaysInPast": 7, "MaxMonthsAhead": 18 },
       "Invitees": {

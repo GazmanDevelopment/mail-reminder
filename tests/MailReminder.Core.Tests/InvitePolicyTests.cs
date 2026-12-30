@@ -290,6 +290,15 @@ public class InvitePolicyTests
     [Fact] public void Work_is_not_invited_on_a_weekend() => Policy().Resolve(ValidAppt(Saturday), From("x@dentist.example")).ShouldBeEmpty();
 
     [Theory]
+    [InlineData("15", "2027-01-15T07:45", false)]                 // 07:45 + 15 = 08:00 exactly: not inside hours
+    [InlineData("30", "2027-01-15T07:45", true)]
+    [InlineData("60", "2027-01-15T07:15", true)]                  // 07:15 + 60 = 08:15
+    [InlineData("30", "2027-01-15T07:15", false)]
+    public void The_invite_policy_uses_the_configured_default_length(string minutes, string start, bool expected) =>
+        Policy(("Calendar:DefaultAppointmentMinutes", minutes)).Resolve(ValidAppt(DateTime.Parse(start)), From("x@dentist.example"))
+            .Any(a => a.Role == InviteRole.Work).ShouldBe(expected);
+
+    [Theory]
     [InlineData("2027-01-15T06:00", "2027-01-15T07:30", false)]   // wholly before
     [InlineData("2027-01-15T07:30", "2027-01-15T08:00", false)]   // ends exactly at start of hours
     [InlineData("2027-01-15T07:30", "2027-01-15T08:30", true)]    // straddles the start
@@ -297,9 +306,11 @@ public class InvitePolicyTests
     [InlineData("2027-01-15T17:00", "2027-01-15T18:00", true)]    // straddles the end
     [InlineData("2027-01-15T17:30", "2027-01-15T18:30", false)]   // starts exactly at end of hours
     [InlineData("2027-01-15T18:00", "2027-01-15T19:00", false)]   // wholly after
-    [InlineData("2027-01-15T12:00", null, true)]                  // no end: 60 minutes assumed
+    [InlineData("2027-01-15T12:00", null, true)]                  // no end: 30 minutes assumed
     [InlineData("2027-01-15T17:00", null, true)]
     [InlineData("2027-01-15T17:45", null, false)]
+    [InlineData("2027-01-15T07:15", null, false)]                 // 07:15 + 30 = 07:45: still before hours (60 minutes would reach 08:15)
+    [InlineData("2027-01-15T07:45", null, true)]                  // 07:45 + 30 = 08:15: reaches the start of hours
     [InlineData("2027-01-16T10:00", "2027-01-18T10:00", true)]    // Sat to Mon: reaches Monday hours
     public void Work_invite_follows_working_hours(string start, string? end, bool expected)
     {

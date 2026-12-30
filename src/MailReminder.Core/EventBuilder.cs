@@ -37,7 +37,7 @@ public sealed class EventBuilder(
         else
         {
             start = item.Start!.Value;
-            end = item.End ?? (item.AllDay ? start.AddDays(1) : start.AddMinutes(60));
+            end = item.End ?? (item.AllDay ? start.AddDays(1) : start.AddMinutes(_c.DefaultAppointmentMinutes));
             reminder = _c.AppointmentReminderMinutes;
             showAs = EventShowAs.Busy;
         }

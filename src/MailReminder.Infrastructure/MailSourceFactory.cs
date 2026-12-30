@@ -101,7 +101,8 @@ public sealed class MailSourceFactory(
         var account = accounts.Value.Microsoft.FirstOrDefault(a => a.Id.Equals(calendar.Value.AccountId, StringComparison.OrdinalIgnoreCase));
         if (account is null) return null;
         var client = ClientFor(account);
-        return new CalendarSelfTest(client, new GraphCalendarSink(client, invitees.Value, loggers.CreateLogger<GraphCalendarSink>()), clock);
+        return new CalendarSelfTest(client, new GraphCalendarSink(client, invitees.Value, loggers.CreateLogger<GraphCalendarSink>()), clock,
+            reminderMinutes: calendar.Value.AppointmentReminderMinutes);
     }
 
     public IReadOnlyList<IMailSource> CreateSources()

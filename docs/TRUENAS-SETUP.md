@@ -2,7 +2,7 @@
 
 This page takes you from an empty TrueNAS box to a worker polling your mailbox in shadow mode, and then through the later steps: calendar writes (section 8), invites (section 8), Gmail accounts, OCR for scanned PDFs, the daily digest and JSON logs. The worker reads mail and records what it would do. While `Worker.DryRun` is `true` (the default) it writes nothing to any calendar, and no invite goes out until you switch a role on.
 
-**Already running an earlier version (v0.3.0 was the shadow-mode build)?** Skip to section 9a (from v0.3.0) or 9b (from v0.7.1). They list exactly what changed and what to do. This page was first written for v0.3.0 and has been brought up to v0.8.0.
+**Already running an earlier version (v0.3.0 was the shadow-mode build)?** Skip to section 9a (from v0.3.0), 9b (from v0.7.1) or 9c (from v0.8.0). They list exactly what changed and what to do. This page was first written for v0.3.0 and has been brought up to v0.8.1.
 
 What was tested: the same Dockerfile and compose settings (non-root user 568, read-only root filesystem, all capabilities dropped) were run on Docker Desktop for the shadow-mode build, including sign-in, restarts and a mid-cycle kill. The OCR tools added in v0.7.0 (Tesseract and `pdftoppm`) have **not** been run yet: the unit tests use stand-ins for them. Section 6 has a short check that proves they work in your container. The TrueNAS-specific parts below (menu names, app naming) were written from documentation, not from a TrueNAS box, so treat the UI labels as a guide. They change between TrueNAS versions.
 
@@ -17,7 +17,7 @@ What was tested: the same Dockerfile and compose settings (non-root user 568, re
   ```
 
   The reply should list `gemma4:12b-it-q8_0` (or whichever tag you configure). On the Ollama host, `OLLAMA_HOST=0.0.0.0` makes it listen on the LAN, and its firewall should allow the LAN only.
-- [ ] A release tag exists in Git (this page uses `v0.8.0`). You build from a tag, never from `main`.
+- [ ] A release tag exists in Git (this page uses `v0.8.1`). You build from a tag, never from `main`.
 - [ ] You know your pool name. The examples use `tank`. Change the paths if yours differs.
 
 ## 1. Create the dataset
@@ -107,6 +107,8 @@ Notes:
 
 Optional phone alerts: set `NtfyUrl` and `Topic`, and if your ntfy server needs a token, save it as `secrets/ntfy-token.txt` (`sudo chmod 600`). Without ntfy, alerts only appear in the log. [NTFY-SETUP.md](NTFY-SETUP.md) walks through it step by step, using the free public ntfy.sh service or your own server on the NAS (no subscription either way).
 
+**Appointment length and reminder.** Appointments get a reminder 1 week before they start, and an appointment with a start time but no end time lasts 30 minutes. Both are settings in the `Calendar` section and need no entry unless you want a different value: `"Calendar": { "AccountId": "ms-personal", "AppointmentReminderMinutes": 10080, "DefaultAppointmentMinutes": 30 }`. `AppointmentReminderMinutes` is minutes before the start (1440 is one day, 10080 is one week) and can be 0 to 40320 (4 weeks; Microsoft publishes no limit, so that cap is ours). `DefaultAppointmentMinutes` can be 1 to 1440. A value outside its range stops the app at start-up with a message in the log. The work-invite check (does the appointment fall in working hours?) uses the same default length. Bills are not affected: they use `BillReminderDaysBefore` and `BillReminderTime`. Events already in your calendar keep the length and reminder they were created with. If your settings file on the NAS sets `AppointmentReminderMinutes` itself (for example `1440` from an older copy), that value wins over the new default, so change or remove it. An appointment that starts less than a week after its email is processed gets a reminder time that has already passed, so Outlook shows the reminder straight away: that is a heads-up, and there is no second reminder closer to the day. `calendar-selftest --commit` (section 8) creates its test event with your configured reminder and checks that the calendar kept it.
+
 **Daily digest.** Once a day, from `DigestTime` (07:30 Sydney time) on the first cycle after it, the app sends one short message to the same ntfy topic: how many messages it handled in the last 24 hours by outcome, how many review items are waiting (from the last 14 days), how many were parked after repeated failures, and any account that has not had a successful poll for over an hour or whose latest poll failed (it comes at high priority when there is one). It holds counts and your account ids from the config, nothing from any email. It is sent once per day even if the app restarts. Set `DigestEnabled` to `false` to turn it off. With no ntfy URL the digest is written to the log instead. `StaleAfterMinutes` (default 60) and `ReviewWindowDays` (default 14) change what counts as stale and as waiting.
 
 **Scanned PDFs.** The image includes Tesseract (English) and `pdftoppm`. A PDF attachment with no text layer is turned into page images and read by OCR: at most the first 5 pages, and 30 seconds in total for each file, and at most 3 scanned files per email. If OCR cannot read a file, that file counts as having no text and the email carries on. The `Ocr` section (`Enabled`, `MaxPages`, `TimeoutSeconds`, `MaxFilesPerMessage`, `Language`) can change this; it needs no entry unless you want to. The page images exist only in the container's temporary folder for a few seconds and are deleted straight away. OCR is on by default and needs nothing from you beyond the new image; set `"Ocr": { "Enabled": false }` to switch it off.
@@ -121,7 +123,7 @@ Works if the NAS can fetch the repository without credentials, which means a pub
 
 ```
 build:
-  context: https://github.com/<your-github-user>/mail-reminder.git#v0.8.0
+  context: https://github.com/<your-github-user>/mail-reminder.git#v0.8.1
   dockerfile: deploy/Dockerfile
 ```
 
@@ -133,8 +135,8 @@ For a private repository, use a read-only credential made for this one job: a **
 
 ```
 cd /mnt/tank/apps/mail-reminder
-sudo git clone --branch v0.8.0 --depth 1 https://github.com/<your-github-user>/mail-reminder.git src
-sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.8.0 src
+sudo git clone --branch v0.8.1 --depth 1 https://github.com/<your-github-user>/mail-reminder.git src
+sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.8.1 src
 ```
 
 If you cloned with a token in the URL, remove it from the stored remote straight away:
@@ -154,7 +156,7 @@ The first build downloads the .NET images and, since v0.7.0, installs Tesseract 
    ```yaml
    services:
      mail-reminder:
-       image: mail-reminder:0.8.0
+       image: mail-reminder:0.8.1
        container_name: mail-reminder
        restart: unless-stopped
        user: "568:568"
@@ -379,7 +381,7 @@ An unknown DMARC result gives at most a "Suggested: invite ..." note in the even
 ## 9. Upgrading and rolling back
 
 1. Take a ZFS snapshot of `tank/apps/mail-reminder`. Database changes are forward-only.
-2. Option B: `git -C src fetch --tags`, `git -C src checkout <new tag>`, then build with a new tag, for example `-t mail-reminder:0.8.0`. Option A: change the tag in the `context:` line.
+2. Option B: `git -C src fetch --tags`, `git -C src checkout <new tag>`, then build with a new tag, for example `-t mail-reminder:0.8.1`. Option A: change the tag in the `context:` line.
 3. Edit the app's YAML: change the `image:` tag (and the build `context:` tag for Option A), then save to redeploy.
 4. Roll back by pointing the YAML at the previous tag. If the new version changed the database, roll back from the snapshot instead. The database is upgraded when the new version starts, so a rollback across versions should restore the snapshot rather than just point at the old image.
 
@@ -414,13 +416,13 @@ What changed since v0.3.0, in one list:
 | Invites | Spouse and work invites, behind `Invitees.*.Enabled`, sender checks | Section 8, "Turning on invites", only when ready |
 | Hardening | OCR for scanned PDFs, daily ntfy digest, JSON logs | New image, `tmpfs` and `mem_limit` in the YAML (step 3 above) |
 
-### 9b. Upgrading from v0.7.1 to v0.8.0
+### 9b. Upgrading from v0.7.1 to v0.8.x
 
 v0.8.0 adds the optional processed-mail web page (section 7a). Nothing switches on by itself: after the upgrade the app behaves exactly as before and nothing listens on port 8088.
 
 1. **Snapshot** `tank/apps/mail-reminder`.
-2. **Build `v0.8.0`** (Option B: `fetch --tags`, `checkout v0.8.0`, then `sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.8.0 src` from `/mnt/tank/apps/mail-reminder`). The image is now based on Microsoft's ASP.NET Core image (a little bigger than before), so the first build pulls it and needs internet. This is required even if you never use the page.
-3. **Edit the app's YAML:** change `image:` to `mail-reminder:0.8.0` (and the build `context:` tag for Option A), and add under the service:
+2. **Build `v0.8.1`** (Option B: `fetch --tags`, `checkout v0.8.1`, then `sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.8.1 src` from `/mnt/tank/apps/mail-reminder`). The image is now based on Microsoft's ASP.NET Core image (a little bigger than before), so the first build pulls it and needs internet. This is required even if you never use the page.
+3. **Edit the app's YAML:** change `image:` to `mail-reminder:0.8.1` (and the build `context:` tag for Option A), and add under the service:
 
    ```yaml
    ports:
@@ -429,6 +431,16 @@ v0.8.0 adds the optional processed-mail web page (section 7a). Nothing switches 
 4. **Settings file: nothing is required.** The page is off unless you add `"Web": { "Enabled": true }`.
 5. **Database: upgraded automatically** on first start (a new `sender_domain` column). Existing rows keep working and show the sender as "not recorded"; new mail gets its sender domain recorded. The snapshot is your way back.
 6. **Check the log** for `Polling every 00:10:00`, `Web page is off (Web.Enabled is false)` and one clean `Cycle done`. Then follow section 7a if you want the page.
+
+### 9c. Upgrading from v0.8.0 to v0.8.1
+
+v0.8.1 changes two defaults and adds two settings (see "Appointment length and reminder" in section 2). Appointments with a start but no end time now last 30 minutes (was 60), and appointment reminders fire 1 week before (was 1 day).
+
+1. **Snapshot** `tank/apps/mail-reminder`, then build `v0.8.1` and change the YAML `image:` (and the Option A `context:` tag) as in 9b. No other YAML change.
+2. **Settings file:** if it sets `AppointmentReminderMinutes` itself (for example `1440`), that value still wins. Remove it to get the new one-week default.
+3. **Database:** unchanged.
+4. **Check the log** for one clean `Cycle done`. Events already in the calendar keep their old length and reminder.
+5. **Before going live**, run `calendar-selftest --commit` (section 8). It now also checks that Outlook.com keeps the one-week reminder.
 
 ## 10. Backup
 

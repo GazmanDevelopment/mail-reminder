@@ -1,9 +1,9 @@
 services:
   mail-reminder:
     build:
-      context: https://github.com/GazmanDevelopment/mail-reminder.git#v0.8.0
+      context: https://github.com/GazmanDevelopment/mail-reminder.git#v0.8.1
       dockerfile: deploy/Dockerfile
-    image: mail-reminder:0.8.0
+    image: mail-reminder:0.8.1
     container_name: mail-reminder
     restart: unless-stopped
     user: "568:568"

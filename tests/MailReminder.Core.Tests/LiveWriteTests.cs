@@ -46,15 +46,15 @@ public class LiveWriteTests
     }
 
     [Fact]
-    public async Task An_accepted_appointment_is_a_timed_busy_event_with_a_day_reminder()
+    public async Task An_accepted_appointment_is_a_timed_busy_event_with_a_week_reminder()
     {
         using var h = new Harness(_ => Result(Appointment(dateText: "Friday 15 January at 10:30am")));
         var mail = Msg("m1", body: "Your appointment is Friday 15 January at 10:30am.", subject: "Appointment", from: "reception@dentist.example");
         await Live(h, mail);
 
         var e = h.Sink.Created.Single();
-        (e.Kind, e.IsAllDay, e.ShowAs, e.ReminderMinutesBeforeStart).ShouldBe((ItemKind.Appointment, false, EventShowAs.Busy, 1440));
-        (e.Start, e.End).ShouldBe((new DateTime(2027, 1, 15, 10, 30, 0), new DateTime(2027, 1, 15, 11, 30, 0)));
+        (e.Kind, e.IsAllDay, e.ShowAs, e.ReminderMinutesBeforeStart).ShouldBe((ItemKind.Appointment, false, EventShowAs.Busy, 10080));
+        (e.Start, e.End).ShouldBe((new DateTime(2027, 1, 15, 10, 30, 0), new DateTime(2027, 1, 15, 11, 0, 0)));
         e.Location.ShouldBe("12 Example St");
     }
 

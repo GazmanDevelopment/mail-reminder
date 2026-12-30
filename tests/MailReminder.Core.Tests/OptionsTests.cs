@@ -100,6 +100,10 @@ public class OptionsTests
     [InlineData("Calendar:BillReminderTime", "25:00")]
     [InlineData("Calendar:BillReminderDaysBefore", "0")]
     [InlineData("Calendar:AppointmentReminderMinutes", "-5")]
+    [InlineData("Calendar:AppointmentReminderMinutes", "40321")]
+    [InlineData("Calendar:DefaultAppointmentMinutes", "0")]
+    [InlineData("Calendar:DefaultAppointmentMinutes", "-30")]
+    [InlineData("Calendar:DefaultAppointmentMinutes", "1441")]
     public void Calendar_rejects(string key, string value) => Should.Throw<OptionsValidationException>(() => Options<CalendarOptions>((key, value)));
 
     [Theory]

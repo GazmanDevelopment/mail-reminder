@@ -3,9 +3,10 @@ using Microsoft.Extensions.Options;
 namespace MailReminder.Core;
 
 /// <summary>Deterministic invite rules. Returns roles only; addresses never leave configuration.</summary>
-public sealed class InvitePolicy(IOptions<InviteesOptions> options) : IInvitePolicy
+public sealed class InvitePolicy(IOptions<InviteesOptions> options, IOptions<CalendarOptions> calendar) : IInvitePolicy
 {
     private readonly InviteesOptions _o = options.Value;
+    private readonly CalendarOptions _c = calendar.Value;   // the same default duration the event itself gets
 
     public IReadOnlyList<Attendee> Resolve(ValidatedItem item, MailItem source) => Decide(item, source).Attendees;
 
@@ -56,7 +57,7 @@ public sealed class InvitePolicy(IOptions<InviteesOptions> options) : IInvitePol
         var wh = _o.Work.WorkingHours;
         var days = wh.DaySet;
         var start = item.Start!.Value;
-        var end = item.End ?? (item.AllDay ? start.AddDays(1) : start.AddMinutes(60));
+        var end = item.End ?? (item.AllDay ? start.AddDays(1) : start.AddMinutes(_c.DefaultAppointmentMinutes));
         for (var day = start.Date; day <= end.Date; day = day.AddDays(1))
         {
             if (!days.Contains(day.DayOfWeek)) continue;

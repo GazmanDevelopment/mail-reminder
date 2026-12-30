@@ -22,6 +22,7 @@ public sealed class FakeCalendar : HttpMessageHandler
     public bool SpawnDuplicate { get; set; }                 // a second event with the same key appears with the first create
     public bool FilterQueriesFailAfterCreate { get; set; }   // every "find by key" after the first create answers HTTP 400
     public int LagAfterCreate { get; set; }                  // this many "find by key" queries miss the new event
+    public int? ClampReminderTo { get; set; }                // the calendar stores this reminder instead of the one sent
     public int LingerAfterDelete { get; set; }               // this many "find by key" queries still list a deleted event
     private readonly List<(string Id, string Key)> _deleted = [];
 
@@ -74,6 +75,8 @@ public sealed class FakeCalendar : HttpMessageHandler
             var attendees = ev.Body["attendees"]?.DeepClone() ?? new JsonArray();
             if (AddAttendeeOnReadBack) attendees = new JsonArray(new JsonObject { ["emailAddress"] = new JsonObject { ["address"] = "someone@example.com" } });
             reply["attendees"] = attendees;
+            reply["isReminderOn"] = ev.Body["isReminderOn"]?.DeepClone();
+            reply["reminderMinutesBeforeStart"] = ClampReminderTo is { } clamp ? clamp : ev.Body["reminderMinutesBeforeStart"]?.DeepClone();
             if (url.Contains("$expand=singleValueExtendedProperties"))
                 reply["singleValueExtendedProperties"] = new JsonArray(new JsonObject { ["id"] = GraphCalendarSink.ExtendedPropertyId, ["value"] = WrongKeyOnExpand ?? ev.Key });
             return Task.FromResult(Json(reply));
@@ -86,11 +89,11 @@ public class CalendarSelfTestTests
 {
     private static readonly Uri Base = new("https://graph.microsoft.com/v1.0/");
 
-    private static CalendarSelfTest Make(FakeCalendar calendar)
+    private static CalendarSelfTest Make(FakeCalendar calendar, int reminderMinutes = 10080)
     {
         var client = new GraphClient(new HttpClient(calendar) { BaseAddress = Base }, new FakeTokens(), NullLogger<GraphClient>.Instance, (_, _) => Task.CompletedTask);
         var sink = new GraphCalendarSink(client, new InviteesOptions(), NullLogger<GraphCalendarSink>.Instance);
-        return new CalendarSelfTest(client, sink, new TestClock(new DateTimeOffset(2026, 12, 30, 0, 0, 0, TimeSpan.Zero)), (_, _) => Task.CompletedTask);
+        return new CalendarSelfTest(client, sink, new TestClock(new DateTimeOffset(2026, 12, 30, 0, 0, 0, TimeSpan.Zero)), (_, _) => Task.CompletedTask, reminderMinutes);
     }
 
     [Fact]
@@ -100,7 +103,7 @@ public class CalendarSelfTestTests
         var steps = await Make(cal).RunAsync(null, default);
 
         steps.ShouldAllBe(s => s.Ok, string.Join("; ", steps.Where(s => !s.Ok).Select(s => $"{s.Name}: {s.Detail}")));
-        steps.Count.ShouldBe(6);
+        steps.Count.ShouldBe(7);
         cal.Posts.ShouldBe(1);                    // the second create found the first and did not post
         cal.Deletes.ShouldBe(["evt-1"]);
         cal.Events.ShouldBeEmpty();
@@ -116,6 +119,29 @@ public class CalendarSelfTestTests
         body.ContainsKey("attendees").ShouldBeFalse();
         body["subject"]!.GetValue<string>().ShouldBe(CalendarSelfTest.Subject);
         DateTime.Parse(body["start"]!["dateTime"]!.GetValue<string>()).ShouldBeGreaterThan(new DateTime(2027, 12, 1));
+    }
+
+    [Fact]
+    public async Task The_test_event_is_created_with_the_configured_reminder_and_the_calendar_keeping_it_passes()
+    {
+        var cal = new FakeCalendar { DeleteFails = true };
+        var steps = await Make(cal, reminderMinutes: 10080).RunAsync(null, default);
+
+        cal.Events.Values.Single().Body["reminderMinutesBeforeStart"]!.GetValue<int>().ShouldBe(10080);
+        steps.Single(s => s.Name.Contains("reminder")).Ok.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task A_calendar_that_changes_the_reminder_fails_the_test_but_the_event_is_still_deleted()
+    {
+        var cal = new FakeCalendar { ClampReminderTo = 1440 };
+        var steps = await Make(cal, reminderMinutes: 10080).RunAsync(null, default);
+
+        var step = steps.Single(s => s.Name.Contains("reminder"));
+        step.Ok.ShouldBeFalse();
+        step.Detail.ShouldContain("1440");
+        cal.Deletes.ShouldBe(["evt-1"]);
+        cal.Events.ShouldBeEmpty();
     }
 
     [Fact]

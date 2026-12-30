@@ -145,7 +145,13 @@ public sealed class CalendarOptions : IValidatableObject
     public string ReviewCategory { get; set; } = "Auto-Reminder: Review";
     public int BillReminderDaysBefore { get; set; } = 2;
     public string BillReminderTime { get; set; } = "09:00";
-    public int AppointmentReminderMinutes { get; set; } = 1440;
+    /// <summary>How long before an appointment starts its reminder fires. Default 10080 = 1 week. Bills use BillReminderDaysBefore instead.</summary>
+    public int AppointmentReminderMinutes { get; set; } = 10080;
+    /// <summary>Microsoft documents no upper limit, so this is our own sanity cap (4 weeks): a typo fails at start-up, not at the first calendar write.</summary>
+    public const int MaxAppointmentReminderMinutes = 40320;
+    /// <summary>How long an appointment lasts when the email gives a start time but no end time. All-day items are unaffected.</summary>
+    public int DefaultAppointmentMinutes { get; set; } = 30;
+    public const int MaxDefaultAppointmentMinutes = 1440;
 
     // A method, not a property: DataAnnotations reads every property and this throws on bad config.
     public TimeOnly GetBillReminderTimeOfDay() => TimeOnly.ParseExact(BillReminderTime, "HH:mm");
@@ -157,7 +163,8 @@ public sealed class CalendarOptions : IValidatableObject
         if (string.IsNullOrWhiteSpace(ReviewCategory)) yield return OptionRules.Error(nameof(ReviewCategory), "ReviewCategory is required.");
         if (BillReminderDaysBefore < 1) yield return OptionRules.Error(nameof(BillReminderDaysBefore), "BillReminderDaysBefore must be at least 1 so the reminder precedes the due date.");
         if (!TimeOnly.TryParseExact(BillReminderTime, "HH:mm", out _)) yield return OptionRules.Error(nameof(BillReminderTime), "BillReminderTime must be HH:mm.");
-        if (AppointmentReminderMinutes < 0) yield return OptionRules.Error(nameof(AppointmentReminderMinutes), "AppointmentReminderMinutes cannot be negative.");
+        if (AppointmentReminderMinutes is < 0 or > MaxAppointmentReminderMinutes) yield return OptionRules.Error(nameof(AppointmentReminderMinutes), $"AppointmentReminderMinutes must be between 0 and {MaxAppointmentReminderMinutes} (4 weeks). 10080 is one week.");
+        if (DefaultAppointmentMinutes is < 1 or > MaxDefaultAppointmentMinutes) yield return OptionRules.Error(nameof(DefaultAppointmentMinutes), $"DefaultAppointmentMinutes must be between 1 and {MaxDefaultAppointmentMinutes}.");
     }
 }
 

@@ -244,7 +244,8 @@ Non-secret settings live in `appsettings.json` mounted read-only. Secrets are fi
     "ReviewCategory": "Auto-Reminder: Review",
     "BillReminderDaysBefore": 2,
     "BillReminderTime": "09:00",
-    "AppointmentReminderMinutes": 1440
+    "AppointmentReminderMinutes": 10080,
+    "DefaultAppointmentMinutes": 30
   },
   "Filters": {
     "OwnAddresses": ["<all of your own addresses>"],
@@ -501,7 +502,7 @@ Extended property id format: `String {<fixed GUID for this app>} Name MailRemind
 | Field | Bill | Appointment |
 | --- | --- | --- |
 | Subject | Sanitised title | Sanitised title |
-| Time | All-day on the due date | `start` to `end`, or `start` + 60 min if no end |
+| Time | All-day on the due date | `start` to `end`, or `start` + `DefaultAppointmentMinutes` (30) if no end; the invite policy's working-hours check uses the same value |
 | Time zone | Australia/Sydney | Australia/Sydney |
 | Show as | Free | Busy |
 | Reminder | Fires at `BillReminderTime` local, `BillReminderDaysBefore` days ahead | `AppointmentReminderMinutes` before start |
@@ -748,7 +749,7 @@ How phase 7 behaves, as built:
 - **OCR.** A PDF whose text layer has fewer than 20 visible characters is treated as scanned. `pdftoppm` (poppler-utils) renders the first `Ocr.MaxPages` (5) pages as grayscale PNGs no wider than 1800 pixels, and `tesseract` reads each. One 30-second budget (`Ocr.TimeoutSeconds`) covers the whole file, and a command that overruns it is killed with its children. The commands run without a shell, with arguments as a list, one thread, and the PDF written to a private folder under `/tmp` that is always deleted. A file PdfPig cannot open at all (corrupt, truncated, password protected) is not a scan and starts no process. At most `Ocr.MaxFilesPerMessage` (3) scanned files are read per message, so one message holds the poll for at most three budgets. A missing tool, a timeout or a bad exit code means "no text" for that attachment, never a failed message, and the log names the tool and the exit code, never the recognised text. The result is capped at 200,000 characters and is as untrusted as any other attachment text. It works for Microsoft, Gmail API and IMAP mail, and for `test-extract`; the eval does not use it so results stay repeatable. The compose file gives `/tmp` a 64 MB limit and the container 768 MB for this.
 - **Daily digest.** `DailyDigest` runs after each cycle and sends one ntfy message per local day, from `Alerts.DigestTime` (07:30) in the worker time zone: message counts by outcome for 24 hours, review items from the last `ReviewWindowDays` (14), messages parked after 3 failed attempts, accounts with no successful poll for over `StaleAfterMinutes` (60), and the mode (shadow or live). High priority when an account is stale or its latest poll failed. A digest that ntfy refuses (non-2xx) is not recorded as sent, and `NtfyNotifier` now throws on a refusal so the cycle runner's alerts are retried the next cycle too. The date of the last digest is stored in the database, so a restart or a failed send never produces a second one on the same day (a failed send is retried next cycle). It holds counts and configured account names only. "Last successful poll" is tracked in memory since the app started, so a freshly started app counts from its start time.
 - **Logging.** Serilog writes one compact JSON object per line to the console (`Logging:Format` `text` gives a plain line). Levels and per-category overrides come from `Logging:LogLevel`. A test fails if any log call in the source mentions a subject, body, sender, attachment or excerpt member.
-- **Live self-test (v0.7.1).** `calendar-selftest --commit` creates one event with no attendees about 13 months ahead, finds it by key, tries to create it again (must stay one event), reads it back, deletes it and confirms it is gone, waiting a few seconds for Graph's filtered queries to catch up. It refuses to run while `Worker.DryRun` is true, because it writes. The created event is deleted by the id Graph returned and does not depend on any lookup; a second sweep removes any other event carrying the test key after reading the key back. It is the only code that deletes anything, and a test enforces that (`GraphClient.DeleteAsync` is used only there). Without `--commit` it only describes itself.
+- **Live self-test (v0.7.1).** `calendar-selftest --commit` creates one event with no attendees about 13 months ahead, finds it by key, tries to create it again (must stay one event), reads it back (including that the configured appointment reminder was kept), deletes it and confirms it is gone, waiting a few seconds for Graph's filtered queries to catch up. It refuses to run while `Worker.DryRun` is true, because it writes. The created event is deleted by the id Graph returned and does not depend on any lookup; a second sweep removes any other event carrying the test key after reading the key back. It is the only code that deletes anything, and a test enforces that (`GraphClient.DeleteAsync` is used only there). Without `--commit` it only describes itself.
 - **ntfy.** [NTFY-SETUP.md](NTFY-SETUP.md) covers the free public ntfy.sh service and a self-hosted server on the NAS. No subscription is needed for either.
 
 - [ ] Revoking the Microsoft token sends an alert within one cycle
