@@ -1,0 +1,151 @@
+using System.Runtime.CompilerServices;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using static MailReminder.Core.Tests.TestData;
+
+namespace MailReminder.Core.Tests;
+
+public sealed class MutableClock(DateTimeOffset now) : TimeProvider
+{
+    public DateTimeOffset Now { get; set; } = now;
+    public override DateTimeOffset GetUtcNow() => Now;
+}
+
+public sealed class InMemoryStore : IStateStore
+{
+    public Dictionary<string, Checkpoint> Checkpoints { get; } = [];
+    public Dictionary<(string, string), ProcessedMessage> Messages { get; } = [];
+    public List<MessageCommit> Commits { get; } = [];
+    public HashSet<string> ReminderKeys { get; } = [];
+    public int Purges { get; private set; }
+    public int ReminderRows { get; private set; }
+
+    public Task<Checkpoint?> GetCheckpointAsync(string accountId, CancellationToken ct) => Task.FromResult(Checkpoints.GetValueOrDefault(accountId));
+    public Task SetCheckpointAsync(string accountId, Checkpoint c, CancellationToken ct) { Checkpoints[accountId] = c; return Task.CompletedTask; }
+    public Task<ProcessedMessage?> GetMessageAsync(string accountId, string messageId, CancellationToken ct) =>
+        Task.FromResult(Messages.GetValueOrDefault((accountId, messageId)));
+
+    public Task<CommitResult> CommitMessageAsync(MessageCommit commit, CancellationToken ct)
+    {
+        Commits.Add(commit);
+        Messages[(commit.Message.AccountId, commit.Message.MessageId)] = commit.Message;
+        int added = 0, dup = 0;
+        foreach (var r in commit.Items.Select(i => i.Reminder).OfType<ReminderCommit>())
+        {
+            if (ReminderKeys.Add(r.DedupeKey)) { added++; ReminderRows++; } else dup++;
+        }
+        return Task.FromResult(new CommitResult(added, dup));
+    }
+
+    public Task<int> PurgeAsync(DateTimeOffset now, int extractionDays, int messageLogDays, CancellationToken ct) { Purges++; return Task.FromResult(0); }
+}
+
+public sealed class FakeExtractor(Func<ExtractionInput, ExtractionResult> respond) : IExtractor
+{
+    public int Calls { get; private set; }
+    public Task<ExtractionResult> ExtractAsync(ExtractionInput input, CancellationToken ct) { Calls++; return Task.FromResult(respond(input)); }
+}
+
+public sealed class FakeModelHost : IModelHost
+{
+    public int Warms { get; private set; }
+    public Exception? WarmFails { get; set; }
+    public Exception? EnsureFails { get; set; }
+    public int Ensures { get; private set; }
+    public Task EnsureModelInstalledAsync(CancellationToken ct)
+    {
+        Ensures++;
+        return EnsureFails is null ? Task.CompletedTask : Task.FromException(EnsureFails);
+    }
+    public Task<TimeSpan> WarmAsync(CancellationToken ct)
+    {
+        Warms++;
+        return WarmFails is null ? Task.FromResult(TimeSpan.Zero) : Task.FromException<TimeSpan>(WarmFails);
+    }
+}
+
+public sealed class FakeNotifier : IAlertNotifier
+{
+    public Exception? Fail { get; set; }
+    public List<(string Title, string Message, AlertPriority Priority)> Sent { get; } = [];
+    public Task SendAsync(string title, string message, AlertPriority priority, CancellationToken ct)
+    {
+        if (Fail is not null) return Task.FromException(Fail);
+        Sent.Add((title, message, priority));
+        return Task.CompletedTask;
+    }
+}
+
+public sealed class FakeSource(string accountId, params MailItem[] messages) : IMailSource
+{
+    public string AccountId => accountId;
+    public Func<Exception?>? Fail { get; set; }
+    public int Commits { get; private set; }
+    public int Enumerations { get; private set; }
+
+    public async IAsyncEnumerable<MailItem> GetNewMessagesAsync([EnumeratorCancellation] CancellationToken ct)
+    {
+        Enumerations++;
+        if (Fail?.Invoke() is { } ex) throw ex;
+        foreach (var m in messages) { yield return m; await Task.Yield(); }
+    }
+
+    public Task CommitCheckpointAsync(CancellationToken ct) { Commits++; return Task.CompletedTask; }
+}
+
+/// <summary>The whole polling stack on fakes, with a temp heartbeat file.</summary>
+public sealed class Harness : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "mr-core-" + Guid.NewGuid().ToString("N"));
+
+    public Harness(Func<ExtractionInput, ExtractionResult>? extractor = null, IEnumerable<IMailSource>? sources = null,
+        params (string, string?)[] config) : this(extractor, sources, null, config) { }
+
+    public Harness(Func<ExtractionInput, ExtractionResult>? extractor, IEnumerable<IMailSource>? sources,
+        Action<IServiceCollection>? configure, params (string, string?)[] config)
+    {
+        Directory.CreateDirectory(_dir);
+        HeartbeatPath = Path.Combine(_dir, "heartbeat");
+        Clock = new MutableClock(NowUtc);
+        Extractor = new FakeExtractor(extractor ?? (_ => new ExtractionResult([Bill()], "m", "v", "{}")));
+        Sources = sources?.ToList() ?? [];
+
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(Clock);
+        services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+        // Later overrides win over the default heartbeat path.
+        var overrides = new[] { ("Worker:HeartbeatPath", (string?)HeartbeatPath) }.Concat(config).GroupBy(c => c.Item1).Select(g => g.Last()).ToArray();
+        services.AddMailReminderCore(Config(overrides));
+        services.AddSingleton<IExtractor>(Extractor);
+        services.AddSingleton<IModelHost>(Host);
+        services.AddSingleton<IStateStore>(Store);
+        services.AddSingleton<IAlertNotifier>(Alerts);
+        services.AddSingleton<IEnumerable<IMailSource>>(Sources);
+        configure?.Invoke(services);
+        Services = services.BuildServiceProvider();
+    }
+
+    public string HeartbeatPath { get; }
+    public MutableClock Clock { get; }
+    public FakeExtractor Extractor { get; }
+    public FakeModelHost Host { get; } = new();
+    public InMemoryStore Store { get; } = new();
+    public FakeNotifier Alerts { get; } = new();
+    public List<IMailSource> Sources { get; }
+    public ServiceProvider Services { get; }
+    public CycleRunner Runner => Services.GetRequiredService<CycleRunner>();
+    public MailPipeline Pipeline => Services.GetRequiredService<MailPipeline>();
+
+    public void Dispose()
+    {
+        Services.Dispose();
+        try { Directory.Delete(_dir, true); } catch (IOException) { }
+    }
+
+    public static MailItem Msg(string id, string body = BillBody, string subject = "Your bill", string from = "billing@energy.example",
+        string account = "acct", bool calendar = false) =>
+        new(account, "test", id, new DateTimeOffset(2026, 12, 9, 2, 0, 0, TimeSpan.Zero), from, "Energy Co", subject, body, [], calendar);
+
+    public static ExtractionResult Result(params ExtractedItem[] items) => new(items, "test-model", "v6", "{}");
+}

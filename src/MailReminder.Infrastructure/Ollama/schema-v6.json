@@ -1,0 +1,31 @@
+{
+  "type": "object",
+  "properties": {
+    "items": {
+      "type": "array",
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind":             { "type": "string", "enum": ["bill", "appointment"] },
+          "title":            { "type": "string" },
+          "counterparty":     { "type": "string" },
+          "due_date":         { "type": ["string", "null"], "description": "YYYY-MM-DD, for example 2027-01-15. Bills only" },
+          "start":            { "type": ["string", "null"], "description": "YYYY-MM-DDTHH:mm local time, no seconds and no time zone, for example 2027-01-15T10:30. Appointments only" },
+          "end":              { "type": ["string", "null"], "description": "YYYY-MM-DDTHH:mm local time, no seconds and no time zone" },
+          "all_day":          { "type": "boolean" },
+          "location":         { "type": ["string", "null"] },
+          "amount":           { "type": ["number", "null"] },
+          "reference":        { "type": ["string", "null"] },
+          "source_date_text": { "type": "string", "description": "Date words copied exactly from the email" },
+          "invite_spouse":    { "type": "boolean" },
+          "invite_evidence":  { "type": ["string", "null"], "description": "Words copied exactly from the email" },
+          "confidence":       { "type": "number" }
+        },
+        "required": ["kind", "title", "counterparty", "due_date", "start", "end", "all_day", "location",
+                     "amount", "reference", "source_date_text", "invite_spouse", "invite_evidence", "confidence"]
+      }
+    }
+  },
+  "required": ["items"]
+}

@@ -1,0 +1,28 @@
+services:
+  mail-reminder:
+    build:
+      context: https://github.com/GazmanDevelopment/mail-reminder.git#v0.3.0
+      dockerfile: deploy/Dockerfile
+    image: mail-reminder:0.3.0
+    container_name: mail-reminder
+    restart: unless-stopped
+    user: "568:568"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    environment:
+      DOTNET_ENVIRONMENT: Production
+      TZ: Australia/Sydney
+    volumes:
+      - /mnt/tank/apps/mail-reminder/config/appsettings.json:/app/worker/appsettings.Production.json:ro
+      - /mnt/tank/apps/mail-reminder/data:/data
+      - /mnt/tank/apps/mail-reminder/keys:/keys
+      - /mnt/tank/apps/mail-reminder/secrets:/secrets:ro
+    healthcheck:
+      test: ["CMD", "dotnet", "/app/cli/MailReminder.Cli.dll", "health", "--config", "/app/worker/appsettings.Production.json"]
+      interval: 5m
+      start_period: 15m   # the first backfill can take a while with a local model
+      timeout: 30s
+      retries: 3

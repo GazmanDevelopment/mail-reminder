@@ -1,0 +1,87 @@
+using MailReminder.Cli;
+
+return await Cli.RunAsync(args);
+
+internal static class Cli
+{
+    private const string Usage = """
+        MailReminder CLI
+
+        Commands:
+          test-extract <file.eml|file.msg> [--model <tag>] [--config <file>]
+              Run one email through extraction and validation. Prints the model's items, the validation
+              outcome and reasons, resolved invite roles, and at most 200 characters around the date text.
+
+          eval <corpusDir> [--model <tag>[,<tag>...]] [--set <name>] [--report-timing] [--config <file>]
+              Run every set (folder with an expected.yaml) under corpusDir and print precision, recall,
+              date exact-match, spouse false positives and per-file diffs. Repeat --model (or comma-separate)
+              to compare several models in one run.
+
+          auth microsoft --account <id> [--config <file>]
+              Sign a personal Microsoft account in with a device code. The token is cached, encrypted.
+
+          health [--config <file>]
+              Exit 0 if the worker's heartbeat file is recent (used by the container healthcheck).
+
+          check-corpus <corpusDir>
+              Load every .eml/.msg and check every expected.yaml. No model call; prints counts only.
+
+        Settings come from appsettings.json, then appsettings.Local.json (gitignored), then --config.
+        """;
+
+    public static async Task<int> RunAsync(string[] args)
+    {
+        if (args.Length == 0 || args[0] is "-h" or "--help" or "help")
+        {
+            Console.WriteLine(Usage);
+            return args.Length == 0 ? 2 : 0;
+        }
+
+        using var cts = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+
+        try
+        {
+            var opts = Options.Parse(args.Skip(1).ToArray());
+            return args[0] switch
+            {
+                "test-extract" => await TestExtractCommand.RunAsync(opts, cts.Token),
+                "eval" => await EvalCommand.RunAsync(opts, cts.Token),
+                "check-corpus" => await CheckCorpusCommand.RunAsync(opts),
+                "auth" => await AuthCommand.RunAsync(opts, cts.Token),
+                "health" => await HealthCommand.RunAsync(opts),
+                _ => Fail($"Unknown command '{args[0]}'.\n\n{Usage}"),
+            };
+        }
+        catch (UsageException ex)
+        {
+            return Fail(ex.Message);
+        }
+        catch (OperationCanceledException)
+        {
+            Console.Error.WriteLine("Cancelled.");
+            return 130;
+        }
+        catch (Exception ex) when (ex is MailReminder.Infrastructure.Ollama.OllamaUnavailableException
+                                       or MailReminder.Core.ModelNotInstalledException
+                                       or MailReminder.Infrastructure.Evaluation.ExpectedFormatException
+                                       or Microsoft.Extensions.Options.OptionsValidationException)
+        {
+            Console.Error.WriteLine(ex.Message);
+            return 1;
+        }
+        catch (Exception ex)
+        {
+            // Anything else (a model that failed to return valid JSON twice, a corrupt mail file): a clean
+            // message and exit code, never a stack trace. Messages from these libraries do not carry email text.
+            Console.Error.WriteLine($"{ex.GetType().Name}: {ex.Message}");
+            return 1;
+        }
+    }
+
+    private static int Fail(string message)
+    {
+        Console.Error.WriteLine(message);
+        return 2;
+    }
+}

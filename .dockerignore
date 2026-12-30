@@ -1,0 +1,14 @@
+# Keep real mail, tokens and local settings out of any image build context.
+.git
+.local
+corpus
+**/bin
+**/obj
+**/appsettings.Local.json
+**/*.token.json
+secrets
+keys
+data
+*.db
+*.db-shm
+*.db-wal

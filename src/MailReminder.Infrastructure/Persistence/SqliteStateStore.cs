@@ -1,0 +1,231 @@
+using System.Globalization;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Options;
+
+namespace MailReminder.Infrastructure.Persistence;
+
+/// <summary>
+/// SQLite state: checkpoints, the message log, extractions and reminders. Full email bodies are never stored.
+/// Foreign keys are not enforced: retention removes old extractions while reminders (and their dedupe keys) stay.
+/// </summary>
+public sealed class SqliteStateStore : IStateStore
+{
+    /// <summary>Forward-only schema steps. Index + 1 is the schema version stored in PRAGMA user_version.</summary>
+    internal static readonly string[] Migrations =
+    [
+        """
+        CREATE TABLE checkpoints (
+          account_id   TEXT PRIMARY KEY,
+          kind         TEXT NOT NULL,
+          value        TEXT NOT NULL,
+          updated_at   TEXT NOT NULL
+        );
+        CREATE TABLE processed_messages (
+          account_id   TEXT NOT NULL,
+          message_id   TEXT NOT NULL,
+          received_at  TEXT NOT NULL,
+          outcome      TEXT NOT NULL,
+          attempts     INTEGER NOT NULL DEFAULT 0,
+          last_error   TEXT,
+          processed_at TEXT NOT NULL,
+          PRIMARY KEY (account_id, message_id)
+        );
+        CREATE TABLE extractions (
+          id              INTEGER PRIMARY KEY AUTOINCREMENT,   -- ids are never reused: reminders outlive their extractions
+          account_id      TEXT NOT NULL,
+          message_id      TEXT NOT NULL,
+          item_index      INTEGER NOT NULL,
+          model           TEXT NOT NULL,
+          prompt_version  TEXT NOT NULL,
+          raw_json        TEXT NOT NULL,
+          source_excerpt  TEXT,
+          validation      TEXT NOT NULL,
+          reasons         TEXT,
+          created_at      TEXT NOT NULL
+        );
+        CREATE TABLE reminders (
+          dedupe_key      TEXT PRIMARY KEY,
+          extraction_id   INTEGER NOT NULL REFERENCES extractions(id),
+          graph_event_id  TEXT,
+          status          TEXT NOT NULL,
+          attendees       TEXT,
+          created_at      TEXT NOT NULL,
+          updated_at      TEXT NOT NULL
+        );
+        CREATE INDEX ix_extractions_message ON extractions (account_id, message_id);
+        CREATE INDEX ix_extractions_created ON extractions (created_at);
+        CREATE INDEX ix_processed_at ON processed_messages (processed_at);
+        """,
+    ];
+
+    private readonly string _connectionString;
+    private readonly string _databasePath;
+    private readonly TimeProvider _clock;
+
+    public SqliteStateStore(IOptions<StorageOptions> storage, TimeProvider clock)
+        : this(storage.Value.DatabasePath, clock) { }
+
+    public SqliteStateStore(string databasePath, TimeProvider clock)
+    {
+        _clock = clock;
+        _databasePath = databasePath;
+        _connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = true,
+            ForeignKeys = false,   // Microsoft.Data.Sqlite enables them by default; retention must be free to delete old extractions
+        }.ToString();
+    }
+
+    /// <summary>Brings the schema up to date. Safe to call on every start.</summary>
+    public async Task MigrateAsync(CancellationToken ct)
+    {
+        var dir = Path.GetDirectoryName(Path.GetFullPath(_databasePath));
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);   // only when the worker really starts, never as a side effect of `auth`
+        await using var conn = await OpenAsync(ct);
+        await Exec(conn, "PRAGMA journal_mode = WAL;", ct);   // crash-safe, and readers never block the writer
+
+        var version = Convert.ToInt32(await Scalar(conn, "PRAGMA user_version;", ct), CultureInfo.InvariantCulture);
+        if (version > Migrations.Length)
+            throw new InvalidOperationException($"The database is at schema version {version}, newer than this build understands ({Migrations.Length}). Upgrade the app, don't downgrade it.");
+
+        for (var v = version; v < Migrations.Length; v++)
+        {
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+            await Exec(conn, Migrations[v], ct, tx);
+            await Exec(conn, $"PRAGMA user_version = {v + 1};", ct, tx);
+            await tx.CommitAsync(ct);
+        }
+    }
+
+    public async Task<Checkpoint?> GetCheckpointAsync(string accountId, CancellationToken ct)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = Cmd(conn, "SELECT kind, value FROM checkpoints WHERE account_id = $a", ("$a", accountId));
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        return await r.ReadAsync(ct) ? new Checkpoint(r.GetString(0), r.GetString(1)) : null;
+    }
+
+    public async Task SetCheckpointAsync(string accountId, Checkpoint checkpoint, CancellationToken ct)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = Cmd(conn,
+            """
+            INSERT INTO checkpoints (account_id, kind, value, updated_at) VALUES ($a, $k, $v, $t)
+            ON CONFLICT(account_id) DO UPDATE SET kind = excluded.kind, value = excluded.value, updated_at = excluded.updated_at
+            """,
+            ("$a", accountId), ("$k", checkpoint.Kind), ("$v", checkpoint.Value), ("$t", Now()));
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<ProcessedMessage?> GetMessageAsync(string accountId, string messageId, CancellationToken ct)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = Cmd(conn,
+            "SELECT outcome, attempts, last_error FROM processed_messages WHERE account_id = $a AND message_id = $m",
+            ("$a", accountId), ("$m", messageId));
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct)) return null;
+        return new ProcessedMessage(accountId, messageId, Enum.Parse<MessageOutcome>(r.GetString(0)), r.GetInt32(1), r.IsDBNull(2) ? null : r.GetString(2));
+    }
+
+    public async Task<CommitResult> CommitMessageAsync(MessageCommit commit, CancellationToken ct)
+    {
+        var now = Now();
+        var m = commit.Message;
+        int added = 0, duplicates = 0;
+
+        await using var conn = await OpenAsync(ct);
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+
+        foreach (var item in commit.Items)
+        {
+            var e = item.Extraction;
+            await using var insert = Cmd(conn,
+                """
+                INSERT INTO extractions (account_id, message_id, item_index, model, prompt_version, raw_json, source_excerpt, validation, reasons, created_at)
+                VALUES ($a, $m, $i, $model, $pv, $raw, $x, $val, $r, $t);
+                SELECT last_insert_rowid();
+                """, tx,
+                ("$a", m.AccountId), ("$m", m.MessageId), ("$i", e.ItemIndex), ("$model", e.Model), ("$pv", e.PromptVersion),
+                ("$raw", e.RawJson), ("$x", e.SourceExcerpt), ("$val", e.Validation.ToString()),
+                ("$r", JsonSerializer.Serialize(e.Reasons)), ("$t", now));
+            var extractionId = Convert.ToInt64(await insert.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
+
+            if (item.Reminder is { } r)
+            {
+                await using var rem = Cmd(conn,
+                    """
+                    INSERT OR IGNORE INTO reminders (dedupe_key, extraction_id, graph_event_id, status, attendees, created_at, updated_at)
+                    VALUES ($k, $e, NULL, $s, $att, $t, $t)
+                    """, tx,
+                    ("$k", r.DedupeKey), ("$e", extractionId), ("$s", r.Status.ToString()),
+                    ("$att", JsonSerializer.Serialize(r.Attendees.Select(a => a.ToString().ToLowerInvariant()))), ("$t", now));
+                if (await rem.ExecuteNonQueryAsync(ct) == 1) added++; else duplicates++;
+            }
+        }
+
+        await using var upsert = Cmd(conn,
+            """
+            INSERT INTO processed_messages (account_id, message_id, received_at, outcome, attempts, last_error, processed_at)
+            VALUES ($a, $m, $rec, $o, $n, $err, $t)
+            ON CONFLICT(account_id, message_id) DO UPDATE SET
+              outcome = excluded.outcome, attempts = excluded.attempts, last_error = excluded.last_error, processed_at = excluded.processed_at
+            """, tx,
+            ("$a", m.AccountId), ("$m", m.MessageId), ("$rec", commit.ReceivedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)),
+            ("$o", m.Outcome.ToString()), ("$n", m.Attempts), ("$err", m.LastError), ("$t", now));
+        await upsert.ExecuteNonQueryAsync(ct);
+
+        await tx.CommitAsync(ct);
+        return new CommitResult(added, duplicates);
+    }
+
+    public async Task<int> PurgeAsync(DateTimeOffset now, int extractionDays, int messageLogDays, CancellationToken ct)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+        var total = 0;
+        await using (var c = Cmd(conn, "DELETE FROM extractions WHERE created_at < $c", tx, ("$c", Iso(now.AddDays(-extractionDays)))))
+            total += await c.ExecuteNonQueryAsync(ct);
+        await using (var c = Cmd(conn, "DELETE FROM processed_messages WHERE processed_at < $c", tx, ("$c", Iso(now.AddDays(-messageLogDays)))))
+            total += await c.ExecuteNonQueryAsync(ct);
+        await tx.CommitAsync(ct);
+        return total;
+    }
+
+    // ---------------- helpers ----------------
+
+    private string Now() => Iso(_clock.GetUtcNow());
+    private static string Iso(DateTimeOffset t) => t.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
+
+    private async Task<SqliteConnection> OpenAsync(CancellationToken ct)
+    {
+        var conn = new SqliteConnection(_connectionString);
+        await conn.OpenAsync(ct);
+        await Exec(conn, "PRAGMA busy_timeout = 5000;", ct);
+        return conn;
+    }
+
+    private static SqliteCommand Cmd(SqliteConnection conn, string sql, params (string Name, object? Value)[] ps) => Cmd(conn, sql, null, ps);
+
+    private static SqliteCommand Cmd(SqliteConnection conn, string sql, SqliteTransaction? tx, params (string Name, object? Value)[] ps)
+    {
+        var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.Transaction = tx;
+        foreach (var (name, value) in ps) cmd.Parameters.AddWithValue(name, value ?? DBNull.Value);
+        return cmd;
+    }
+
+    private static async Task Exec(SqliteConnection conn, string sql, CancellationToken ct, SqliteTransaction? tx = null)
+    {
+        await using var cmd = Cmd(conn, sql, tx);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task<object?> Scalar(SqliteConnection conn, string sql, CancellationToken ct)
+    {
+        await using var cmd = Cmd(conn, sql);
+        return await cmd.ExecuteScalarAsync(ct);
+    }
+}

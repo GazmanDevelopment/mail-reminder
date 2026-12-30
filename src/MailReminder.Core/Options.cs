@@ -1,0 +1,297 @@
+using System.ComponentModel.DataAnnotations;
+using System.Net.Mail;
+
+namespace MailReminder.Core;
+
+internal static class OptionRules
+{
+    public static ValidationResult Error(string member, string message) => new(message, [member]);
+
+    public static bool IsValidTimeZone(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return false;
+        try { TimeZoneInfo.FindSystemTimeZoneById(id); return true; }
+        catch (TimeZoneNotFoundException) { return false; }
+        catch (InvalidTimeZoneException) { return false; }
+    }
+
+    public static bool IsValidEmail(string? s) =>
+        !string.IsNullOrWhiteSpace(s) && MailAddress.TryCreate(s, out var a) && a.Address == s.Trim();
+}
+
+public sealed class WorkerOptions : IValidatableObject
+{
+    public const string SectionName = "Worker";
+    public TimeSpan PollInterval { get; set; } = TimeSpan.FromMinutes(10);
+    public bool DryRun { get; set; } = true;
+    public string TimeZone { get; set; } = "Australia/Sydney";
+    public int BackfillDays { get; set; } = 14;
+    public int MaxMessagesPerCycle { get; set; } = 200;
+    public string HeartbeatPath { get; set; } = "/data/heartbeat";
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext context)
+    {
+        if (PollInterval <= TimeSpan.Zero) yield return OptionRules.Error(nameof(PollInterval), "PollInterval must be positive.");
+        if (!OptionRules.IsValidTimeZone(TimeZone)) yield return OptionRules.Error(nameof(TimeZone), $"Unknown time zone '{TimeZone}'.");
+        if (BackfillDays < 1) yield return OptionRules.Error(nameof(BackfillDays), "BackfillDays must be at least 1.");
+        if (MaxMessagesPerCycle < 1) yield return OptionRules.Error(nameof(MaxMessagesPerCycle), "MaxMessagesPerCycle must be at least 1.");
+        if (string.IsNullOrWhiteSpace(HeartbeatPath)) yield return OptionRules.Error(nameof(HeartbeatPath), "HeartbeatPath is required.");
+    }
+}
+
+public sealed class OllamaOptions : IValidatableObject
+{
+    public const string SectionName = "Ollama";
+    public string BaseUrl { get; set; } = "";
+    public string Model { get; set; } = "";
+    public string KeepAlive { get; set; } = "30m";
+    public TimeSpan LoadTimeout { get; set; } = TimeSpan.FromMinutes(5);
+    public bool Think { get; set; }
+    public int NumCtx { get; set; } = 8192;
+    public double Temperature { get; set; }
+    public TimeSpan Timeout { get; set; } = TimeSpan.FromMinutes(2);
+    public int MaxInputChars { get; set; } = 24000;
+    public int MaxConcurrency { get; set; } = 1;
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext context)
+    {
+        if (!Uri.TryCreate(BaseUrl, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            yield return OptionRules.Error(nameof(BaseUrl), "BaseUrl must be an absolute http(s) URL.");
+        if (string.IsNullOrWhiteSpace(Model)) yield return OptionRules.Error(nameof(Model), "Model is required.");
+        if (Think) yield return OptionRules.Error(nameof(Think), "Think must be false: the extractor sends think=false and rejects any thinking content.");
+        if (string.IsNullOrWhiteSpace(KeepAlive)) yield return OptionRules.Error(nameof(KeepAlive), "KeepAlive is required.");
+        if (LoadTimeout <= TimeSpan.Zero) yield return OptionRules.Error(nameof(LoadTimeout), "LoadTimeout must be positive.");
+        if (Timeout <= TimeSpan.Zero) yield return OptionRules.Error(nameof(Timeout), "Timeout must be positive.");
+        if (NumCtx < 1024) yield return OptionRules.Error(nameof(NumCtx), "NumCtx must be at least 1024.");
+        if (MaxInputChars < 1) yield return OptionRules.Error(nameof(MaxInputChars), "MaxInputChars must be positive.");
+        if (MaxConcurrency < 1) yield return OptionRules.Error(nameof(MaxConcurrency), "MaxConcurrency must be at least 1.");
+        // Ollama silently drops the start of an over-long prompt, which would lose the instructions.
+        if (NumCtx >= 1024 && MaxInputChars > NumCtx * 3L)
+            yield return OptionRules.Error(nameof(MaxInputChars), $"MaxInputChars ({MaxInputChars}) may not fit in NumCtx ({NumCtx}): keep it at or below NumCtx x 3.");
+    }
+}
+
+public sealed class MicrosoftAccountOptions
+{
+    public string Id { get; set; } = "";
+    public string ClientId { get; set; } = "";
+    /// <summary>
+    /// Blank: a personal Microsoft account (outlook.com, hotmail.com, live.com). Set it to your Entra tenant id
+    /// (a GUID) to sign in with a work or school style account from that tenant, such as a Microsoft 365 mailbox.
+    /// </summary>
+    public string TenantId { get; set; } = "";
+    /// <summary>Well-known names (Inbox, Archive, ...), Graph folder ids, or a path of display names such as "Inbox\Receipts".</summary>
+    public List<string> Folders { get; set; } = [];
+
+    public const string ConsumersAuthority = "https://login.microsoftonline.com/consumers";
+
+    public string Authority => string.IsNullOrWhiteSpace(TenantId) ? ConsumersAuthority : $"https://login.microsoftonline.com/{Guid.Parse(TenantId.Trim()):D}";
+}
+
+public sealed class GmailAccountOptions
+{
+    public string Id { get; set; } = "";
+    public string Address { get; set; } = "";
+    public string Mode { get; set; } = "Api";   // Api | Imap
+    public List<string> Labels { get; set; } = [];
+    public List<string> Folders { get; set; } = [];
+}
+
+public sealed class AccountsOptions : IValidatableObject
+{
+    public const string SectionName = "Accounts";
+    public List<MicrosoftAccountOptions> Microsoft { get; set; } = [];
+    public List<GmailAccountOptions> Gmail { get; set; } = [];
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext context)
+    {
+        var ids = Microsoft.Select(a => a.Id).Concat(Gmail.Select(a => a.Id)).ToList();
+        if (ids.Any(string.IsNullOrWhiteSpace)) yield return OptionRules.Error(nameof(AccountsOptions), "Every account needs an Id.");
+        if (ids.Distinct(StringComparer.OrdinalIgnoreCase).Count() != ids.Count) yield return OptionRules.Error(nameof(AccountsOptions), "Account Ids must be unique.");
+        foreach (var id in ids.Where(i => !string.IsNullOrWhiteSpace(i)))
+            if (!System.Text.RegularExpressions.Regex.IsMatch(id, @"^[A-Za-z0-9._-]{1,64}\z") || id.StartsWith('.'))
+                yield return OptionRules.Error(nameof(AccountsOptions), $"Account Id '{id}' may only use letters, digits, '.', '_' and '-' (it becomes part of a file name).");
+        foreach (var m in Microsoft)
+        {
+            if (!Guid.TryParse(m.ClientId, out _))
+                yield return OptionRules.Error(nameof(Microsoft), $"Microsoft account '{m.Id}' needs a ClientId (the Entra application GUID).");
+            if (!string.IsNullOrWhiteSpace(m.TenantId) && !Guid.TryParse(m.TenantId, out _))
+                yield return OptionRules.Error(nameof(Microsoft), $"Microsoft account '{m.Id}' has a TenantId that is not a GUID. Leave it blank for a personal Microsoft account.");
+        }
+        foreach (var g in Gmail)
+            if (!g.Mode.Equals("Api", StringComparison.OrdinalIgnoreCase) && !g.Mode.Equals("Imap", StringComparison.OrdinalIgnoreCase))
+                yield return OptionRules.Error(nameof(Gmail), $"Gmail account '{g.Id}' has unknown Mode '{g.Mode}'.");
+    }
+
+}
+
+public sealed class CalendarOptions : IValidatableObject
+{
+    public const string SectionName = "Calendar";
+    public string AccountId { get; set; } = "";
+    public string Category { get; set; } = "Auto-Reminder";
+    public string ReviewCategory { get; set; } = "Auto-Reminder: Review";
+    public int BillReminderDaysBefore { get; set; } = 2;
+    public string BillReminderTime { get; set; } = "09:00";
+    public int AppointmentReminderMinutes { get; set; } = 1440;
+
+    // A method, not a property: DataAnnotations reads every property and this throws on bad config.
+    public TimeOnly GetBillReminderTimeOfDay() => TimeOnly.ParseExact(BillReminderTime, "HH:mm");
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext context)
+    {
+        if (string.IsNullOrWhiteSpace(AccountId)) yield return OptionRules.Error(nameof(AccountId), "AccountId is required.");
+        if (string.IsNullOrWhiteSpace(Category)) yield return OptionRules.Error(nameof(Category), "Category is required.");
+        if (string.IsNullOrWhiteSpace(ReviewCategory)) yield return OptionRules.Error(nameof(ReviewCategory), "ReviewCategory is required.");
+        if (BillReminderDaysBefore < 1) yield return OptionRules.Error(nameof(BillReminderDaysBefore), "BillReminderDaysBefore must be at least 1 so the reminder precedes the due date.");
+        if (!TimeOnly.TryParseExact(BillReminderTime, "HH:mm", out _)) yield return OptionRules.Error(nameof(BillReminderTime), "BillReminderTime must be HH:mm.");
+        if (AppointmentReminderMinutes < 0) yield return OptionRules.Error(nameof(AppointmentReminderMinutes), "AppointmentReminderMinutes cannot be negative.");
+    }
+}
+
+public sealed class FiltersOptions
+{
+    public const string SectionName = "Filters";
+    public List<string> OwnAddresses { get; set; } = [];
+    public List<string> IgnoreSenders { get; set; } = [];
+    public List<string> BillSenders { get; set; } = [];
+    public List<string> AppointmentSenders { get; set; } = [];
+    public List<string> Keywords { get; set; } = [];
+}
+
+/// <summary>Bound to the "Validation" config section.</summary>
+public sealed class ValidationRulesOptions : IValidatableObject
+{
+    public const string SectionName = "Validation";
+    public double ReviewBelowConfidence { get; set; } = 0.7;
+    public double RejectBelowConfidence { get; set; } = 0.4;
+    public int MaxDaysInPast { get; set; } = 7;
+    public int MaxMonthsAhead { get; set; } = 18;
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext context)
+    {
+        if (RejectBelowConfidence < 0 || ReviewBelowConfidence > 1 || RejectBelowConfidence > ReviewBelowConfidence)
+            yield return OptionRules.Error(nameof(RejectBelowConfidence), "Confidence thresholds must satisfy 0 <= RejectBelowConfidence <= ReviewBelowConfidence <= 1.");
+        if (MaxDaysInPast < 0) yield return OptionRules.Error(nameof(MaxDaysInPast), "MaxDaysInPast cannot be negative.");
+        if (MaxMonthsAhead < 1) yield return OptionRules.Error(nameof(MaxMonthsAhead), "MaxMonthsAhead must be at least 1.");
+    }
+}
+
+public sealed class SpouseInviteeOptions
+{
+    public string Email { get; set; } = "";
+    public List<string> Aliases { get; set; } = [];
+    public List<string> AllowedKinds { get; set; } = [];
+    public bool TrustedSendersOnly { get; set; } = true;
+    public bool ResponseRequested { get; set; } = true;
+
+    /// <summary>
+    /// Senders ("@domain" or a full address) whose Accepted items always invite the spouse, whatever the email says.
+    /// For bills you both need to see, such as a joint card or the car registration. Still limited to AllowedKinds.
+    /// </summary>
+    public List<string> AlwaysInviteSenders { get; set; } = [];
+}
+
+public sealed class WorkingHoursOptions
+{
+    public List<string> Days { get; set; } = [];
+    public string Start { get; set; } = "08:00";
+    public string End { get; set; } = "17:30";
+
+    public TimeOnly StartTime => TimeOnly.ParseExact(Start, "HH:mm");
+    public TimeOnly EndTime => TimeOnly.ParseExact(End, "HH:mm");
+
+    public IReadOnlySet<DayOfWeek> DaySet => Days.Select(ParseDay).ToHashSet();
+
+    internal static DayOfWeek? TryParseDay(string s) => s.Trim().ToLowerInvariant() switch
+    {
+        "mon" => DayOfWeek.Monday, "tue" => DayOfWeek.Tuesday, "wed" => DayOfWeek.Wednesday,
+        "thu" => DayOfWeek.Thursday, "fri" => DayOfWeek.Friday, "sat" => DayOfWeek.Saturday,
+        "sun" => DayOfWeek.Sunday, _ => null
+    };
+
+    private static DayOfWeek ParseDay(string s) => TryParseDay(s) ?? throw new FormatException($"Unknown day '{s}'.");
+}
+
+public sealed class WorkInviteeOptions
+{
+    public string Email { get; set; } = "";
+    public List<string> AllowedKinds { get; set; } = [];
+    public WorkingHoursOptions WorkingHours { get; set; } = new();
+    public bool ResponseRequested { get; set; }
+}
+
+public sealed class InviteesOptions : IValidatableObject
+{
+    public const string SectionName = "Invitees";
+    public SpouseInviteeOptions Spouse { get; set; } = new();
+    public WorkInviteeOptions Work { get; set; } = new();
+    public List<string> TrustedSenders { get; set; } = [];
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext context)
+    {
+        if (!string.IsNullOrEmpty(Spouse.Email) && !OptionRules.IsValidEmail(Spouse.Email))
+            yield return OptionRules.Error("Spouse.Email", "Spouse.Email is not a valid address.");
+        if (!string.IsNullOrEmpty(Work.Email) && !OptionRules.IsValidEmail(Work.Email))
+            yield return OptionRules.Error("Work.Email", "Work.Email is not a valid address.");
+        if (!Spouse.TrustedSendersOnly)
+            yield return OptionRules.Error("Spouse.TrustedSendersOnly", "Spouse.TrustedSendersOnly must be true: the text route always requires a trusted sender. (AlwaysInviteSenders is a separate, explicit list.)");
+        foreach (var k in Spouse.AllowedKinds.Concat(Work.AllowedKinds))
+            if (!Enum.TryParse<ItemKind>(k, true, out _))
+                yield return OptionRules.Error("AllowedKinds", $"Unknown kind '{k}'.");
+
+        if (!string.IsNullOrEmpty(Spouse.Email) && string.Equals(Spouse.Email, Work.Email, StringComparison.OrdinalIgnoreCase))
+            yield return OptionRules.Error("Email", "Spouse.Email and Work.Email must differ.");
+        foreach (var t in TrustedSenders)
+            if (!IsValidTrustedEntry(t))
+                yield return OptionRules.Error(nameof(TrustedSenders), $"TrustedSenders entry '{t}' must be '@domain' or a full address.");
+        foreach (var t in Spouse.AlwaysInviteSenders)
+            if (!IsValidTrustedEntry(t))
+                yield return OptionRules.Error("Spouse.AlwaysInviteSenders", $"AlwaysInviteSenders entry '{t}' must be '@domain' or a full address.");
+
+        // Working hours only matter once a work address is configured.
+        if (string.IsNullOrEmpty(Work.Email)) yield break;
+        var wh = Work.WorkingHours;
+        if (wh.Days.Count == 0 || wh.Days.Any(d => WorkingHoursOptions.TryParseDay(d) is null))
+            yield return OptionRules.Error("Work.WorkingHours.Days", "WorkingHours.Days must list days as Mon..Sun.");
+        var startOk = TimeOnly.TryParseExact(wh.Start, "HH:mm", out var s);
+        var endOk = TimeOnly.TryParseExact(wh.End, "HH:mm", out var e);
+        if (!startOk || !endOk) yield return OptionRules.Error("Work.WorkingHours", "WorkingHours Start and End must be HH:mm.");
+        else if (e <= s) yield return OptionRules.Error("Work.WorkingHours", "WorkingHours End must be after Start.");
+    }
+
+    private static bool IsValidTrustedEntry(string t)
+    {
+        t = t.Trim();
+        if (t.StartsWith('@')) return t.Length > 3 && t.IndexOf('@', 1) < 0 && t.Contains('.') && !t.Any(char.IsWhiteSpace);
+        return OptionRules.IsValidEmail(t);
+    }
+}
+
+public sealed class AlertsOptions : IValidatableObject
+{
+    public const string SectionName = "Alerts";
+    public string NtfyUrl { get; set; } = "";
+    public string Topic { get; set; } = "";
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext context)
+    {
+        if (string.IsNullOrWhiteSpace(NtfyUrl)) yield break;   // alerts then go to the log only
+        if (!Uri.TryCreate(NtfyUrl, UriKind.Absolute, out var u) || (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps))
+            yield return OptionRules.Error(nameof(NtfyUrl), "NtfyUrl must be an absolute http(s) URL.");
+        if (string.IsNullOrWhiteSpace(Topic)) yield return OptionRules.Error(nameof(Topic), "Topic is required when NtfyUrl is set.");
+    }
+}
+
+public sealed class RetentionOptions : IValidatableObject
+{
+    public const string SectionName = "Retention";
+    public int ExtractionDays { get; set; } = 90;
+    public int MessageLogDays { get; set; } = 365;
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext context)
+    {
+        if (ExtractionDays < 1) yield return OptionRules.Error(nameof(ExtractionDays), "ExtractionDays must be at least 1.");
+        if (MessageLogDays < 1) yield return OptionRules.Error(nameof(MessageLogDays), "MessageLogDays must be at least 1.");
+    }
+}

@@ -1,0 +1,81 @@
+namespace MailReminder.Core;
+
+/// <summary>Cheap sender and keyword rules that decide whether a message is worth sending to the model.</summary>
+public static class PreFilter
+{
+    public const int BodyChars = 2000;
+
+    public static bool Passes(MailItem mail, FiltersOptions filters)
+    {
+        // IgnoreSenders wins over everything.
+        if (SenderTrust.IsTrusted(mail.FromAddress, filters.IgnoreSenders)) return false;
+        if (SenderTrust.IsTrusted(mail.FromAddress, filters.BillSenders)) return true;
+        if (SenderTrust.IsTrusted(mail.FromAddress, filters.AppointmentSenders)) return true;
+
+        var head = mail.BodyText.Length > BodyChars ? mail.BodyText[..BodyChars] : mail.BodyText;
+        foreach (var k in filters.Keywords)
+        {
+            if (string.IsNullOrWhiteSpace(k)) continue;
+            if (mail.Subject.Contains(k, StringComparison.OrdinalIgnoreCase) || head.Contains(k, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+}
+
+/// <summary>Reads an Authentication-Results header into a single "was the sender genuine" answer.</summary>
+public static class AuthenticationResults
+{
+    /// <summary>true = DMARC passed, false = DMARC failed, null = no usable result (not checked, forwarded, or neither).</summary>
+    public static bool? Parse(IEnumerable<string> headerValues)
+    {
+        bool? result = null;
+        foreach (var value in headerValues)
+        {
+            var dmarc = Token(value, "dmarc");
+            if (dmarc is "fail") return false;
+            if (dmarc is "pass") result = true;
+        }
+        return result;
+    }
+
+    private static string? Token(string header, string method)
+    {
+        var key = method + "=";
+        var at = 0;
+        while ((at = header.IndexOf(key, at, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            var boundary = at == 0 || !(char.IsLetterOrDigit(header[at - 1]) || header[at - 1] == '-');   // "x-dmarc=" is not the dmarc method
+            at += key.Length;
+            if (!boundary) continue;
+            var end = at;
+            while (end < header.Length && char.IsLetter(header[end])) end++;
+            return header[at..end].ToLowerInvariant();
+        }
+        return null;
+    }
+}
+
+/// <summary>A one-line file the worker rewrites every cycle; the container healthcheck reads it.</summary>
+public static class Heartbeat
+{
+    public static void Write(string path, DateTimeOffset now)
+    {
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        var tmp = path + ".tmp";
+        File.WriteAllText(tmp, now.ToUniversalTime().ToString("O"));
+        File.Move(tmp, path, overwrite: true);
+    }
+
+    public static bool IsHealthy(string path, DateTimeOffset now, TimeSpan maxAge, out string reason)
+    {
+        if (!File.Exists(path)) { reason = "no heartbeat file"; return false; }
+        if (!DateTimeOffset.TryParse(File.ReadAllText(path).Trim(), null, System.Globalization.DateTimeStyles.RoundtripKind, out var last))
+        { reason = "heartbeat file is unreadable"; return false; }
+        var age = now - last;
+        if (age > maxAge) { reason = $"last heartbeat {age.TotalMinutes:0} minutes ago (limit {maxAge.TotalMinutes:0})"; return false; }
+        reason = "ok";
+        return true;
+    }
+}

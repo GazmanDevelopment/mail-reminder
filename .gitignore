@@ -1,0 +1,30 @@
+# Real email corpus and expected answers: never commit
+corpus/
+
+# Secrets and tokens
+secrets/
+keys/
+*.token.json
+google-client.json
+imap-*.txt
+msal-*.bin
+google-*.bin
+
+# .NET
+bin/
+obj/
+*.user
+.vs/
+TestResults/
+
+# Local data
+*.db
+*.db-shm
+*.db-wal
+heartbeat
+
+# Local dev state (database, token cache, secrets)
+.local/
+
+# Local CLI overrides (real Ollama host, trusted senders, aliases)
+appsettings.Local.json

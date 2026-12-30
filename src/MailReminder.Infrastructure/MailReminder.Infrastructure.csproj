@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="MimeKit" />
+    <PackageReference Include="MsgReader" />
+    <PackageReference Include="PdfPig" />
+    <PackageReference Include="HtmlAgilityPack" />
+    <PackageReference Include="Polly.Core" />
+    <PackageReference Include="YamlDotNet" />
+    <PackageReference Include="Microsoft.Extensions.Http" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="Microsoft.Identity.Client" />
+    <PackageReference Include="Microsoft.AspNetCore.DataProtection" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MailReminder.Core\MailReminder.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="MailReminder.Infrastructure.Tests" />
+    <Using Include="MailReminder.Core" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Ollama\prompt-v6.txt" LogicalName="prompt-v6.txt" />
+    <EmbeddedResource Include="Ollama\schema-v6.json" LogicalName="schema-v6.json" />
+  </ItemGroup>
+</Project>
