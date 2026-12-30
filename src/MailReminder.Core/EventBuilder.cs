@@ -6,7 +6,8 @@ namespace MailReminder.Core;
 public sealed class EventBuilder(
     IOptions<CalendarOptions> calendar,
     IOptions<WorkerOptions> worker,
-    IOptions<InviteesOptions> invitees)
+    IOptions<InviteesOptions> invitees,
+    TimeProvider clock)
 {
     public const string WorkBody = "Personal appointment, created automatically";
 
@@ -26,6 +27,7 @@ public sealed class EventBuilder(
 
         DateTime start, end;
         int reminder;
+        var reminderOn = true;
         EventShowAs showAs;
         if (item.Kind == ItemKind.Bill)
         {
@@ -38,7 +40,7 @@ public sealed class EventBuilder(
         {
             start = item.Start!.Value;
             end = item.End ?? (item.AllDay ? start.AddDays(1) : start.AddMinutes(_c.DefaultAppointmentMinutes));
-            reminder = _c.AppointmentReminderMinutes;
+            (reminder, reminderOn) = AppointmentReminder(start);
             showAs = EventShowAs.Busy;
         }
 
@@ -48,7 +50,20 @@ public sealed class EventBuilder(
 
         return new ReminderEvent(key, item.Kind, item.Title, start, end,
             item.Kind == ItemKind.Bill || item.AllDay, _tzId, showAs, reminder,
-            categories, body, item.Location, attendees);
+            categories, body, item.Location, attendees, reminderOn);
+    }
+
+    /// <summary>
+    /// The first reminder lead time (one week, then one day, then one hour, by default) that still lies in the future. If even the shortest
+    /// has passed but the appointment has not started, the reminder is at the start. After the start there is no reminder at all.
+    /// The clock is read once, when the event is built, so an event written later is not touched.
+    /// </summary>
+    private (int Minutes, bool On) AppointmentReminder(DateTime start)
+    {
+        var now = TimeZoneInfo.ConvertTime(clock.GetUtcNow(), _tz).DateTime;   // start is local wall-clock time
+        foreach (var minutes in _c.AppointmentLeadTimes())
+            if (start.AddMinutes(-minutes) > now) return (minutes, true);
+        return start > now ? (0, true) : (0, false);
     }
 
     /// <summary>

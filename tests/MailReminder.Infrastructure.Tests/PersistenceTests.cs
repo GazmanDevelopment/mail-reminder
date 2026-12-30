@@ -292,7 +292,7 @@ public class SqliteStateStoreTests : IDisposable
         var first = Max();
 
         _clock.Now = _clock.Now.AddDays(200);
-        await s.PurgeAsync(_clock.Now, 90, 365, default);   // removes every extraction
+        await s.PurgeAsync(_clock.Now, 90, 365, 30, default);   // removes every extraction
         Count("extractions").ShouldBe(0);
         await s.CommitMessageAsync(Commit("new", "key-new"), default);
         Max().ShouldBeGreaterThan(first);
@@ -333,12 +333,12 @@ public class SqliteStateStoreTests : IDisposable
         _clock.Now = _clock.Now.AddDays(100);
         await s.CommitMessageAsync(Commit("recent", "key-new"), default);
 
-        var removed = await s.PurgeAsync(_clock.Now, extractionDays: 90, messageLogDays: 365, default);
+        var removed = await s.PurgeAsync(_clock.Now, extractionDays: 90, messageLogDays: 365, messageDetailDays: 30, default);
         removed.ShouldBe(1);                                                // the 100-day-old extraction only
         (Count("extractions"), Count("processed_messages"), Count("reminders")).ShouldBe((1L, 2L, 2L));
 
         _clock.Now = _clock.Now.AddDays(300);
-        await s.PurgeAsync(_clock.Now, 90, 365, default);
+        await s.PurgeAsync(_clock.Now, 90, 365, 30, default);
         (Count("extractions"), Count("processed_messages"), Count("reminders")).ShouldBe((0L, 1L, 2L));
     }
 }

@@ -29,6 +29,7 @@ public sealed class MailPipeline(
     IOptions<OllamaOptions> ollama,
     IOptions<WorkerOptions> worker,
     IOptions<InviteesOptions> invitees,
+    IOptions<CalendarOptions> calendarOptions,
     TimeProvider clock,
     ILogger<MailPipeline> log)
 {
@@ -84,7 +85,7 @@ public sealed class MailPipeline(
         {
             var attempts = priorAttempts + 1;
             log.LogWarning("Message {Account}/{Id}: extraction failed ({Type}), attempt {Attempts}", mail.AccountId, id, ex.GetType().Name, attempts);
-            return new MessageCommit(new ProcessedMessage(mail.AccountId, mail.MessageId, MessageOutcome.Error, attempts, ex.GetType().Name), mail.ReceivedAt, [], SenderDomains.Of(mail.FromAddress));
+            return new MessageCommit(new ProcessedMessage(mail.AccountId, mail.MessageId, MessageOutcome.Error, attempts, ex.GetType().Name), mail.ReceivedAt, []).WithDetailsFrom(mail);
         }
 
         if (extraction.Items.Count == 0) return Done(mail, MessageOutcome.NoItems);
@@ -100,7 +101,7 @@ public sealed class MailPipeline(
             // A bad item (a date the event builder cannot shape, a validator bug) must park this one message, not stall the account.
             var attempts = priorAttempts + 1;
             log.LogWarning("Message {Account}/{Id}: processing failed ({Type}), attempt {Attempts}", mail.AccountId, id, ex.GetType().Name, attempts);
-            return new MessageCommit(new ProcessedMessage(mail.AccountId, mail.MessageId, MessageOutcome.Error, attempts, ex.GetType().Name), mail.ReceivedAt, [], SenderDomains.Of(mail.FromAddress));
+            return new MessageCommit(new ProcessedMessage(mail.AccountId, mail.MessageId, MessageOutcome.Error, attempts, ex.GetType().Name), mail.ReceivedAt, []).WithDetailsFrom(mail);
         }
     }
 
@@ -111,6 +112,7 @@ public sealed class MailPipeline(
         var written = false; var review = false;
         var index = 0;
         var createdInThisMessage = new Dictionary<string, (string? EventId, IReadOnlyList<InviteRole>? Invited)>();   // dedupe key -> event id, so two items for one bill make one event
+        var seenInThisMessage = new List<(string Key, ItemMatch Match, string? EventId)>();   // for repeats inside one email, in shadow mode too
         foreach (var item in extraction.Items)
         {
             var outcome = validator.Validate(item, mail);
@@ -134,7 +136,29 @@ public sealed class MailPipeline(
 
                 string? eventId = null;
                 IReadOnlyList<InviteRole>? invited = null;
-                if (!state.DryRun)
+
+                // Is this the same thing as one already handled? An exact repeat (same dedupe key) goes down the normal path below and is only
+                // labelled. A probable repeat (a confirmation after a booking, the same bill worded differently) writes nothing at all.
+                var match = DuplicateMatcher.For(validated);
+                string? duplicateOf = null;
+                DuplicateHit? similar = null;
+                if (accepted)
+                {
+                    var known = await store.GetReminderAsync(evt.DedupeKey, ct);
+                    var exactRepeat = seenInThisMessage.Any(s => s.Key == evt.DedupeKey)
+                        || (known is { Status: ReminderStatus.Created or ReminderStatus.Shadow } && (state.DryRun || known.IsWritten));
+                    if (exactRepeat) duplicateOf = evt.DedupeKey;
+                    else similar = await FindSimilarAsync(mail, id, evt, match, state, seenInThisMessage, ct);
+                }
+
+                if (similar is not null)
+                {
+                    duplicateOf = similar.Key;
+                    eventId = similar.EventId;
+                    seenInThisMessage.Add((evt.DedupeKey, match, eventId));
+                    log.LogInformation("Message {Account}/{Id}: item {Index} repeats an earlier {Source}, nothing written", mail.AccountId, id, index - 1, similar.Key == CalendarKey ? "calendar event" : "reminder");
+                }
+                else if (!state.DryRun)
                 {
                     if (createdInThisMessage.TryGetValue(evt.DedupeKey, out var already)) (eventId, invited) = already;
                     else
@@ -157,8 +181,13 @@ public sealed class MailPipeline(
                 }
 
                 var status = !accepted ? ReminderStatus.Review : state.DryRun ? ReminderStatus.Shadow : ReminderStatus.Created;
-                reminder = new ReminderCommit(evt.DedupeKey, status, roles, eventId, invited);
+                if (similar is null)
+                {
+                    reminder = new ReminderCommit(evt.DedupeKey, status, roles, eventId, invited, match);
+                    if (accepted && !seenInThisMessage.Any(s => s.Key == evt.DedupeKey)) seenInThisMessage.Add((evt.DedupeKey, match, eventId));
+                }
                 if (accepted) written = true; else review = true;
+                extractionRow = extractionRow with { DuplicateOf = duplicateOf };
             }
             items.Add(new ItemCommit(extractionRow, reminder));
         }
@@ -167,9 +196,52 @@ public sealed class MailPipeline(
                     : review ? MessageOutcome.Review
                     : MessageOutcome.Rejected;
         log.LogInformation("Message {Account}/{Id}: {Outcome} ({Items} items)", mail.AccountId, id, message, items.Count);
-        return new MessageCommit(new ProcessedMessage(mail.AccountId, mail.MessageId, message, 0, null), mail.ReceivedAt, items, SenderDomains.Of(mail.FromAddress));
+        return new MessageCommit(new ProcessedMessage(mail.AccountId, mail.MessageId, message, 0, null), mail.ReceivedAt, items).WithDetailsFrom(mail);
+    }
+
+    private const string CalendarKey = "calendar";
+
+    private sealed record DuplicateHit(string Key, string? EventId);
+
+    /// <summary>
+    /// Looks for something the new item probably repeats, cheapest first: an earlier item in this email, an earlier reminder in the database,
+    /// then (only when calendar writes are on) an event already in the calendar. In shadow mode a repeat of a shadow row counts, so the review
+    /// shows what going live would do. When live, only a reminder whose event really exists counts, so a shadow-period row never blocks the event.
+    /// A failure reading the calendar is logged and ignored: the write that follows is idempotent, so the worst case is the old behaviour.
+    /// </summary>
+    private async Task<DuplicateHit?> FindSimilarAsync(MailItem mail, string id, ReminderEvent evt, ItemMatch match, PipelineState state,
+        List<(string Key, ItemMatch Match, string? EventId)> seen, CancellationToken ct)
+    {
+        var options = calendarOptions.Value;
+        var window = options.DuplicateWindowMinutes;
+
+        foreach (var s in seen)
+            if (s.Key != evt.DedupeKey && DuplicateMatcher.Similar(match, s.Match, window)) return new DuplicateHit(s.Key, s.EventId);
+
+        var (from, to) = DuplicateMatcher.AtRange(match, window);
+        var candidates = await store.GetReminderCandidatesAsync(match.Kind, from, to, ct);
+        var stored = candidates
+            .Where(c => c.DedupeKey != evt.DedupeKey && (state.DryRun || c.IsWritten) && DuplicateMatcher.Similar(match, c.Match, window))
+            .OrderByDescending(c => c.IsWritten)
+            .FirstOrDefault();
+        if (stored is not null) return new DuplicateHit(stored.DedupeKey, stored.GraphEventId);
+
+        if (state.DryRun || !options.CheckCalendarForDuplicates || match.Kind != ItemKind.Appointment || match.Party.Length == 0) return null;
+        try
+        {
+            var start = TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(evt.Start, DateTimeKind.Unspecified), _tz);
+            var events = await calendar.ListEventsAsync(new DateTimeOffset(start.AddMinutes(-window), TimeSpan.Zero), new DateTimeOffset(start.AddMinutes(window + 1), TimeSpan.Zero), ct);
+            // An event carrying this item's own key is the app's earlier write of this very item: the idempotent write below finds it, so it is not a repeat.
+            var found = events.FirstOrDefault(e => e.Key != evt.DedupeKey && DuplicateMatcher.SubjectMentions(e.Subject, match.Party));
+            return found is null ? null : new DuplicateHit(CalendarKey, found.Id);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogWarning("Message {Account}/{Id}: could not check the calendar for a repeat ({Type}); carrying on", mail.AccountId, id, ex.GetType().Name);
+            return null;
+        }
     }
 
     private static MessageCommit Done(MailItem mail, MessageOutcome outcome) =>
-        new(new ProcessedMessage(mail.AccountId, mail.MessageId, outcome, 0, null), mail.ReceivedAt, [], SenderDomains.Of(mail.FromAddress));
+        new MessageCommit(new ProcessedMessage(mail.AccountId, mail.MessageId, outcome, 0, null), mail.ReceivedAt, []).WithDetailsFrom(mail);
 }

@@ -26,6 +26,8 @@ public interface IInvitePolicy
 public interface ICalendarSink
 {
     Task<CalendarWriteResult> CreateAsync(ReminderEvent evt, CancellationToken ct);  // idempotent
+    /// <summary>Read-only: the events in the owner's calendar between the two instants (id and subject only, cancelled ones left out).</summary>
+    Task<IReadOnlyList<ExistingEvent>> ListEventsAsync(DateTimeOffset from, DateTimeOffset to, CancellationToken ct);
 }
 
 /// <summary>Start-up and per-cycle checks on the model host (Ollama).</summary>

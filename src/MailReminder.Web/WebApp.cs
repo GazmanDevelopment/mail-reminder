@@ -8,7 +8,7 @@ using Microsoft.Extensions.Options;
 namespace MailReminder.Web;
 
 /// <summary>
-/// The whole web surface: GET /, GET and POST /login, POST /logout. Nothing else exists (every other path is a 404), nothing is
+/// The whole web surface: GET /, GET and POST /login, POST /logout, and GET /favicon.ico (one fixed image built into the assembly). Nothing else exists (every other path is a 404), nothing is
 /// written, and there is no script, no static file and no API. Pages are served only to a signed-in browser.
 /// </summary>
 public static class WebApp
@@ -89,8 +89,9 @@ public static class WebApp
 
             var tz = s.TimeZone;
             var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(s.Clock.GetUtcNow(), tz).DateTime);
-            // Dates outside a sane window are pulled back into it, so no value in the address can push a date calculation out of range.
-            var earliest = today.AddYears(-10); var latest = today.AddDays(1);
+            // Dates outside the window are pulled back into it, so no value in the address can push a date calculation out of range.
+            // The window is the days whose subject and sender are still kept: older entries are not listed.
+            var earliest = today.AddDays(-(s.DetailDays - 1)); var latest = today.AddDays(1);
             DateOnly Clamp(DateOnly d) => d < earliest ? earliest : d > latest ? latest : d;
             var from = Clamp(ParseDate(ctx.Request.Query["from"]) ?? today.AddDays(-(s.Options.DefaultDays - 1)));
             var to = Clamp(ParseDate(ctx.Request.Query["to"]) ?? today);
@@ -109,7 +110,7 @@ public static class WebApp
                     page = pages;
                     result = await s.Reader.ReadAsync(new MessageLogQuery(start, end, (page - 1) * size, size), ctx.RequestAborted);
                 }
-                var view = new MessagesView(result.Rows, result.Total, from, to, Math.Min(page, pages), pages, size, tz, s.Links);
+                var view = new MessagesView(result.Rows, result.Total, from, to, Math.Min(page, pages), pages, size, tz, s.Links, s.DetailDays);
                 return Html(ctx, Pages.Messages(view, Nonce(ctx)));
             }
             catch (MessageLogUnavailableException)
@@ -120,8 +121,24 @@ public static class WebApp
             }
         });
 
+        // The icon is not a secret and the browser asks for it on the sign-in page too, so it needs no session. It is one fixed
+        // resource: nothing in the request chooses what is sent.
+        app.MapGet("/favicon.ico", (HttpContext ctx) =>
+        {
+            ctx.Response.Headers.CacheControl = "public, max-age=86400";
+            return Results.Bytes(Favicon.Value, "image/x-icon");
+        });
+
         app.MapFallback(() => Results.NotFound());
     }
+
+    private static readonly Lazy<byte[]> Favicon = new(() =>
+    {
+        using var stream = typeof(WebApp).Assembly.GetManifestResourceStream("favicon.ico") ?? throw new InvalidOperationException("favicon.ico is not built into the assembly.");
+        using var ms = new MemoryStream();
+        stream.CopyTo(ms);
+        return ms.ToArray();
+    });
 
     private static string Nonce(HttpContext ctx) => (string)ctx.Items["nonce"]!;
 
@@ -130,7 +147,7 @@ public static class WebApp
         var nonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(16));
         ctx.Items["nonce"] = nonce;
         var h = ctx.Response.Headers;
-        h["Content-Security-Policy"] = $"default-src 'none'; style-src 'nonce-{nonce}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+        h["Content-Security-Policy"] = $"default-src 'none'; style-src 'nonce-{nonce}'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
         h["X-Content-Type-Options"] = "nosniff";
         h["X-Frame-Options"] = "DENY";
         h["Referrer-Policy"] = "no-referrer";
@@ -157,7 +174,7 @@ public static class WebApp
 public sealed class WebAppServices(
     WebOptions options, PassphraseCheck passphrase, LoginThrottle throttle, SessionStore sessions,
     IMessageLogReader reader, MailLinks links, TimeZoneInfo timeZone, TimeProvider clock, ILogger log,
-    Func<Task>? onLockout = null, TimeProvider? delayClock = null)
+    Func<Task>? onLockout = null, TimeProvider? delayClock = null, int detailDays = 30)
 {
     public WebOptions Options { get; } = options;
     public PassphraseCheck Passphrase { get; } = passphrase;
@@ -167,6 +184,8 @@ public sealed class WebAppServices(
     public MailLinks Links { get; } = links;
     public TimeZoneInfo TimeZone { get; } = timeZone;
     public TimeProvider Clock { get; } = clock;
+    /// <summary>How many days back the page lists: <c>Retention.MessageDetailDays</c>, after which subject and sender are blanked.</summary>
+    public int DetailDays { get; } = Math.Max(1, detailDays);
     public ILogger Log { get; } = log;
     /// <summary>The clock that waits out the delay after a wrong passphrase. Tests pass one that does not really wait.</summary>
     public TimeProvider Delay { get; } = delayClock ?? TimeProvider.System;

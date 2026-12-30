@@ -2,7 +2,7 @@
 
 This page takes you from an empty TrueNAS box to a worker polling your mailbox in shadow mode, and then through the later steps: calendar writes (section 8), invites (section 8), Gmail accounts, OCR for scanned PDFs, the daily digest and JSON logs. The worker reads mail and records what it would do. While `Worker.DryRun` is `true` (the default) it writes nothing to any calendar, and no invite goes out until you switch a role on.
 
-**Already running an earlier version (v0.3.0 was the shadow-mode build)?** Skip to section 9a (from v0.3.0), 9b (from v0.7.1), 9c (from v0.8.0) or 9d (from v0.8.1). They list exactly what changed and what to do. This page was first written for v0.3.0 and has been brought up to v0.8.2.
+**Already running an earlier version (v0.3.0 was the shadow-mode build)?** Skip to section 9a (from v0.3.0), 9b (from v0.7.1), 9c (from v0.8.0), 9d (from v0.8.1) or 9e (from v0.8.2). They list exactly what changed and what to do. This page was first written for v0.3.0 and has been brought up to v0.9.0.
 
 What was tested: the same Dockerfile and compose settings (non-root user 568, read-only root filesystem, all capabilities dropped) were run on Docker Desktop for the shadow-mode build, including sign-in, restarts and a mid-cycle kill. The OCR tools added in v0.7.0 (Tesseract and `pdftoppm`) have **not** been run yet: the unit tests use stand-ins for them. Section 6 has a short check that proves they work in your container. The TrueNAS-specific parts below (menu names, app naming) were written from documentation, not from a TrueNAS box, so treat the UI labels as a guide. They change between TrueNAS versions.
 
@@ -17,7 +17,7 @@ What was tested: the same Dockerfile and compose settings (non-root user 568, re
   ```
 
   The reply should list `gemma4:12b-it-q8_0` (or whichever tag you configure). On the Ollama host, `OLLAMA_HOST=0.0.0.0` makes it listen on the LAN, and its firewall should allow the LAN only.
-- [ ] A release tag exists in Git (this page uses `v0.8.2`). You build from a tag, never from `main`.
+- [ ] A release tag exists in Git (this page uses `v0.9.0`). You build from a tag, never from `main`.
 - [ ] You know your pool name. The examples use `tank`. Change the paths if yours differs.
 
 ## 1. Create the dataset
@@ -69,7 +69,10 @@ Create `/mnt/tank/apps/mail-reminder/config/appsettings.json`, for example with 
   "Calendar": {
     "AccountId": "ms-personal",
     "AppointmentReminderMinutes": 10080,
-    "DefaultAppointmentMinutes": 30
+    "ShortNoticeReminderMinutes": [1440, 60],
+    "DefaultAppointmentMinutes": 30,
+    "DuplicateWindowMinutes": 10,
+    "CheckCalendarForDuplicates": true
   },
   "Filters": {
     "IgnoreSenders": [],
@@ -95,14 +98,16 @@ Create `/mnt/tank/apps/mail-reminder/config/appsettings.json`, for example with 
     },
     "TrustedSenders": ["@<your dentist's domain>", "@<your GP's domain>"]
   },
-  "Alerts": { "NtfyUrl": "", "Topic": "", "DigestEnabled": true, "DigestTime": "07:30" }
+  "Alerts": { "NtfyUrl": "", "Topic": "", "DigestEnabled": true, "DigestTime": "07:30" },
+  "Retention": { "ExtractionDays": 90, "MessageLogDays": 365, "MessageDetailDays": 30 },
+  "Web": { "Enabled": false }
 }
 ```
 
 Notes:
 
 - Backslashes in JSON are doubled: `Inbox\\Receipts`.
-- The two `Calendar` options after `AccountId` are shown with their defaults, so you can see them and change them: `AppointmentReminderMinutes` is how long before an appointment its reminder fires (10080 = 1 week, 1440 = 1 day, 0 to 40320), and `DefaultAppointmentMinutes` is how long an appointment lasts when the email gives a start but no end time (30, from 1 to 1440). You can delete either line to get the same default. See "Appointment length and reminder" below.
+- The `Calendar` options after `AccountId`, and the `Retention` and `Web` sections, are shown with their defaults so you can see them and change them. You can delete any of those lines to get the same default. `AppointmentReminderMinutes`, `ShortNoticeReminderMinutes` and `DefaultAppointmentMinutes` are explained under "Appointment length and reminder" below, `DuplicateWindowMinutes` and `CheckCalendarForDuplicates` under "Repeats and duplicates", `MessageDetailDays` under "What the app keeps, and for how long", and `Web` in section 7a (it stays off until you turn it on).
 - Leave both `Enabled` switches `false` while you are only watching. Even with `DryRun` off, no invite goes out until a role's `Enabled` is `true`. Turning one on needs that role's address.
 - `TrustedSenders` and `AlwaysInviteSenders` entries are either `@domain` (that exact domain) or a full address.
 - `TrustedAuthservId` (optional, per Microsoft account, for example `hotmail.com`) makes only a topmost `Authentication-Results` header written by that server count as the sender verdict. Leave it out unless you know your mailbox host's name.
@@ -112,9 +117,17 @@ Notes:
 
 Optional phone alerts: set `NtfyUrl` and `Topic`, and if your ntfy server needs a token, save it as `secrets/ntfy-token.txt` (`sudo chmod 600`). Without ntfy, alerts only appear in the log. [NTFY-SETUP.md](NTFY-SETUP.md) walks through it step by step, using the free public ntfy.sh service or your own server on the NAS (no subscription either way).
 
-**Appointment length and reminder.** Appointments get a reminder 1 week before they start, and an appointment with a start time but no end time lasts 30 minutes. Both are settings in the `Calendar` section and need no entry unless you want a different value: `"Calendar": { "AccountId": "ms-personal", "AppointmentReminderMinutes": 10080, "DefaultAppointmentMinutes": 30 }`. `AppointmentReminderMinutes` is minutes before the start (1440 is one day, 10080 is one week) and can be 0 to 40320 (4 weeks; Microsoft publishes no limit, so that cap is ours). `DefaultAppointmentMinutes` can be 1 to 1440. A value outside its range stops the app at start-up with a message in the log. The work-invite check (does the appointment fall in working hours?) uses the same default length. Bills are not affected: they use `BillReminderDaysBefore` and `BillReminderTime`. Events already in your calendar keep the length and reminder they were created with. If your settings file on the NAS sets `AppointmentReminderMinutes` itself (for example `1440` from an older copy), that value wins over the new default, so change or remove it. An appointment that starts less than a week after its email is processed gets a reminder time that has already passed, so Outlook shows the reminder straight away: that is a heads-up, and there is no second reminder closer to the day. `calendar-selftest --commit` (section 8) creates its test event with your configured reminder and checks that the calendar kept it.
+**Appointment length and reminder.** Appointments get a reminder 1 week before they start, and an appointment with a start time but no end time lasts 30 minutes. These are settings in the `Calendar` section and need no entry unless you want a different value (the example above shows them). `AppointmentReminderMinutes` is minutes before the start (1440 is one day, 10080 is one week) and can be 0 to 40320 (4 weeks; Microsoft publishes no limit, so that cap is ours). `DefaultAppointmentMinutes` can be 1 to 1440. `ShortNoticeReminderMinutes` is the list of shorter reminders to fall back on (default `[1440, 60]`): if an appointment is less than a week away when its email is processed, the app uses the longest of these that is still ahead, so an appointment three days away gets a reminder one day before, and one later today gets a reminder an hour before. If even the shortest has passed but the appointment has not started, the reminder is at the start, and an appointment that has already started gets no reminder. Entries that are not shorter than `AppointmentReminderMinutes` are ignored, and a list you write replaces the default rather than adding to it. A value outside its range stops the app at start-up with a message in the log. The work-invite check (does the appointment fall in working hours?) uses the same default length. Bills are not affected: they use `BillReminderDaysBefore` and `BillReminderTime`. Events already in your calendar keep the length and reminder they were created with. If your settings file on the NAS sets `AppointmentReminderMinutes` itself (for example `1440` from an older copy), that value wins over the new default, so change or remove it. `calendar-selftest --commit` (section 8) creates its test event with your configured reminder and checks that the calendar kept it.
 
 **Daily digest.** Once a day, from `DigestTime` (07:30 Sydney time) on the first cycle after it, the app sends one short message to the same ntfy topic: how many messages it handled in the last 24 hours by outcome, how many review items are waiting (from the last 14 days), how many were parked after repeated failures, and any account that has not had a successful poll for over an hour or whose latest poll failed (it comes at high priority when there is one). It holds counts and your account ids from the config, nothing from any email. It is sent once per day even if the app restarts. Set `DigestEnabled` to `false` to turn it off. With no ntfy URL the digest is written to the log instead. `StaleAfterMinutes` (default 60) and `ReviewWindowDays` (default 14) change what counts as stale and as waiting.
+
+**Repeats and duplicates.** Two emails often describe the same thing: a booking and then its confirmation, or the same bill worded a little differently. The app treats a new item as a repeat, and writes no second event, when it matches something it already handled:
+- **Appointments:** the same provider name (compared loosely: capitals, apostrophes and words such as "the", "Pty" and "Ltd" are ignored, and "TGI Fridays" matches "TGI Friday's Gosford") with a start time within `DuplicateWindowMinutes` (default 10) of the earlier one. The window is short on purpose: two back-to-back slots with the same provider, such as two family members, stay separate, and so do a morning and an afternoon visit. Raise it if confirmations often give a time that differs by more.
+- **Bills:** the same provider name and due date, and the same amount or the same reference, with nothing either email gives disagreeing. Two different amounts or references are two bills. If one email gives neither an amount nor a reference, the app cannot tell, so it treats it as a separate bill: an extra reminder is better than a missing one.
+- **Your calendar:** when calendar writes are on (`DryRun` false) and `CheckCalendarForDuplicates` is `true`, an appointment is also checked against events already in your Outlook calendar around the same time. If one mentions the same provider name (one you added by hand, say), nothing is written. This only reads your calendar, with the permission the app already has. If your calendar cannot be read at that moment, the app logs it and writes the event anyway.
+The page labels the repeat "(repeat: already handled)". In shadow mode a repeat of an earlier shadow row is found too, so the review shows what going live would do. When you go live, a shadow row never blocks the event: an event is only skipped because of another reminder whose event really exists. A repeat can only stop an event being written. It never changes who is invited. Reminders saved before v0.9.0 carry nothing to compare with, so only emails from v0.9.0 on are matched against each other. `DuplicateWindowMinutes` can be 0 (the very same minute) to 240.
+
+**What the app keeps, and for how long.** The app records one row for every email it looks at, so it can tell what it has already done. Each row holds ids, the date, the outcome and the sender's domain, plus the sender (name and address) and subject so the web page can show you which email it is. Those two are cleaned (control characters removed, subject cut to 200 characters, and a sender name that is itself an address is dropped so it cannot pose as another sender) and kept for `Retention.MessageDetailDays` days after the email was processed (default 30, from 1 to 365). After that the app blanks them. The row itself stays, so the app never runs an old email through the model twice, until `MessageLogDays` (365). The model's findings for each item (`ExtractionDays`, 90) and your calendar reminders are separate: reminders are never deleted, and findings are removed after 90 days. At about 1,000 emails a week the database grows by a few megabytes a year, and the 30 days of text is under 1 MB. The text is never written to the logs. To keep less, lower `MessageDetailDays` (the web page then lists fewer days) and `ExtractionDays`. The details can never outlast the row they sit on, so if `MessageLogDays` is set lower than `MessageDetailDays`, the shorter one applies.
 
 **Scanned PDFs.** The image includes Tesseract (English) and `pdftoppm`. A PDF attachment with no text layer is turned into page images and read by OCR: at most the first 5 pages, and 30 seconds in total for each file, and at most 3 scanned files per email. If OCR cannot read a file, that file counts as having no text and the email carries on. The `Ocr` section (`Enabled`, `MaxPages`, `TimeoutSeconds`, `MaxFilesPerMessage`, `Language`) can change this; it needs no entry unless you want to. The page images exist only in the container's temporary folder for a few seconds and are deleted straight away. OCR is on by default and needs nothing from you beyond the new image; set `"Ocr": { "Enabled": false }` to switch it off.
 
@@ -128,7 +141,7 @@ Works if the NAS can fetch the repository without credentials, which means a pub
 
 ```
 build:
-  context: https://github.com/<your-github-user>/mail-reminder.git#v0.8.2
+  context: https://github.com/<your-github-user>/mail-reminder.git#v0.9.0
   dockerfile: deploy/Dockerfile
 ```
 
@@ -140,8 +153,8 @@ For a private repository, use a read-only credential made for this one job: a **
 
 ```
 cd /mnt/tank/apps/mail-reminder
-sudo git clone --branch v0.8.2 --depth 1 https://github.com/<your-github-user>/mail-reminder.git src
-sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.8.2 src
+sudo git clone --branch v0.9.0 --depth 1 https://github.com/<your-github-user>/mail-reminder.git src
+sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.9.0 src
 ```
 
 If you cloned with a token in the URL, remove it from the stored remote straight away:
@@ -161,7 +174,7 @@ The first build downloads the .NET images and, since v0.7.0, installs Tesseract 
    ```yaml
    services:
      mail-reminder:
-       image: mail-reminder:0.8.2
+       image: mail-reminder:0.9.0
        container_name: mail-reminder
        restart: unless-stopped
        user: "568:568"
@@ -289,7 +302,7 @@ Add anything the worker got wrong to your evaluation corpus with its correct ans
 
 A small page on your home network that lists the emails the app has processed, newest first, with a status for each, so you can see which ones are done and safe to archive. It is **read-only**: it cannot change your mail, your calendar or the app's data, and it needs no new Microsoft or Google permissions. It is **off by default**.
 
-**What it shows.** For each email: when it arrived (dd/mm/yyyy, Sydney time), the account, the sender's domain, a status (event created, no bill or appointment found, skipped, held for review, shadow mode, failed), what the app found (counterparty, amount, date), an "Archive?" column, and an "Open email" link to the message in Outlook or Gmail. The advice has three values: **Safe to archive** (the app made an event from everything it found, or the email was a native calendar invite that Outlook handles itself), **Glance first: nothing found** (the app found no bill or appointment in it, or never read it because the filters skipped it, so archive it only if you can see it is not one), and **Keep for now** (something is waiting on you, it failed, or it was processed in shadow mode, where no event exists yet). The advice is only advice: the page cannot touch your mail. It never shows subjects, email text or sender addresses; the Gmail "Open email" link does contain your own Gmail address. Emails processed before v0.8.0 show the sender as "not recorded". There is a From/To date filter, 7 days by default. Filters by sender and status come later.
+**What it shows.** For each email: when it arrived (dd/mm/yyyy, Sydney time), the account, the sender (name and address), the subject, a status (event created, no bill or appointment found, skipped, held for review, shadow mode, failed), what the app found (counterparty, amount, date, and "(repeat: already handled)" when it is the same thing as an earlier email or a calendar entry), an "Archive?" column, and an "Open email" link to the message in Outlook or Gmail. The advice has three values: **Safe to archive** (the app made an event from everything it found, or the email was a native calendar invite that Outlook handles itself), **Glance first: nothing found** (the app found no bill or appointment in it, or never read it because the filters skipped it, so archive it only if you can see it is not one), and **Keep for now** (something is waiting on you, it failed, or it was processed in shadow mode, where no event exists yet). The advice is only advice: the page cannot touch your mail. The sender and subject come straight from the email, so anyone who can see the page can read them: keep it on your home network. It never shows email text, and the Gmail "Open email" link does contain your own Gmail address. The page lists only the last 30 days (`Retention.MessageDetailDays`): after that the app removes the subject and sender, and the entry drops off the page. Emails processed before v0.9.0 never had a subject or sender saved, so they show the sender's domain or "not recorded". There is a From/To date filter, 7 days by default. Filters by sender and status come later.
 
 **Turn it on**
 
@@ -386,7 +399,7 @@ An unknown DMARC result gives at most a "Suggested: invite ..." note in the even
 ## 9. Upgrading and rolling back
 
 1. Take a ZFS snapshot of `tank/apps/mail-reminder`. Database changes are forward-only.
-2. Option B: `git -C src fetch --tags`, `git -C src checkout <new tag>`, then build with a new tag, for example `-t mail-reminder:0.8.2`. Option A: change the tag in the `context:` line.
+2. Option B: `git -C src fetch --tags`, `git -C src checkout <new tag>`, then build with a new tag, for example `-t mail-reminder:0.9.0`. Option A: change the tag in the `context:` line.
 3. Edit the app's YAML: change the `image:` tag (and the build `context:` tag for Option A), then save to redeploy.
 4. Roll back by pointing the YAML at the previous tag. If the new version changed the database, roll back from the snapshot instead. The database is upgraded when the new version starts, so a rollback across versions should restore the snapshot rather than just point at the old image.
 
@@ -426,8 +439,8 @@ What changed since v0.3.0, in one list:
 v0.8.0 adds the optional processed-mail web page (section 7a). Nothing switches on by itself: after the upgrade the app behaves exactly as before and nothing listens on port 8088.
 
 1. **Snapshot** `tank/apps/mail-reminder`.
-2. **Build `v0.8.2`** (Option B: `fetch --tags`, `checkout v0.8.2`, then `sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.8.2 src` from `/mnt/tank/apps/mail-reminder`). The image is now based on Microsoft's ASP.NET Core image (a little bigger than before), so the first build pulls it and needs internet. This is required even if you never use the page.
-3. **Edit the app's YAML:** change `image:` to `mail-reminder:0.8.2` (and the build `context:` tag for Option A), and add under the service:
+2. **Build `v0.9.0`** (Option B: `fetch --tags`, `checkout v0.9.0`, then `sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.9.0 src` from `/mnt/tank/apps/mail-reminder`). The image is now based on Microsoft's ASP.NET Core image (a little bigger than before), so the first build pulls it and needs internet. This is required even if you never use the page.
+3. **Edit the app's YAML:** change `image:` to `mail-reminder:0.9.0` (and the build `context:` tag for Option A), and add under the service:
 
    ```yaml
    ports:
@@ -441,7 +454,7 @@ v0.8.0 adds the optional processed-mail web page (section 7a). Nothing switches 
 
 v0.8.1 changes two defaults and adds two settings (see "Appointment length and reminder" in section 2). Appointments with a start but no end time now last 30 minutes (was 60), and appointment reminders fire 1 week before (was 1 day).
 
-1. **Snapshot** `tank/apps/mail-reminder`, then build the newest tag (`v0.8.2` or later) and change the YAML `image:` (and the Option A `context:` tag) as in 9b. No other YAML change.
+1. **Snapshot** `tank/apps/mail-reminder`, then build the newest tag (`v0.9.0` or later) and change the YAML `image:` (and the Option A `context:` tag) as in 9b. No other YAML change.
 2. **Settings file:** if it sets `AppointmentReminderMinutes` itself (for example `1440`), that value still wins. Remove it to get the new one-week default.
 3. **Database:** unchanged.
 4. **Check the log** for one clean `Cycle done`. Events already in the calendar keep their old length and reminder.
@@ -454,11 +467,33 @@ v0.8.2 only restyles the processed-mail web page (section 7a): a green and cream
 1. **Snapshot** `tank/apps/mail-reminder`, then build `v0.8.2` and change the YAML `image:` (and the Option A `context:` tag) as in 9b.
 2. **Check the log** for one clean `Cycle done`. If you use the page, reload it.
 
+
+### 9e. Upgrading from v0.8.2 to v0.9.0
+
+v0.9.0 changes these things: appointments less than a week away now get a shorter reminder instead of one that has already passed (see "Appointment length and reminder" in section 2), a probable repeat of a booking or bill no longer makes a second event (see "Repeats and duplicates"), the web page shows each email's sender and subject for 30 days and labels repeats, the sign-in box has more room round its label, and the page has a favicon.
+
+1. **Snapshot** `tank/apps/mail-reminder`, then build `v0.9.0` and change the YAML `image:` (and the Option A `context:` tag) as in 9b. No other YAML change.
+2. **Settings file:** nothing is required. The new defaults are `ShortNoticeReminderMinutes` `[1440, 60]`, `DuplicateWindowMinutes` 10, `CheckCalendarForDuplicates` true and `Retention.MessageDetailDays` 30. If your file already sets `AppointmentReminderMinutes` it still applies as the first (longest) reminder.
+3. **Database:** upgraded automatically on first start (new columns for the sender, the subject and the repeat check). Emails processed before the upgrade have no subject or sender saved, so the page shows their domain or "not recorded"; mail processed afterwards shows both. The snapshot is your way back.
+4. **Privacy:** the page now shows subjects and sender addresses. It is still protected by the passphrase and meant for your home network only (section 7a).
+5. **Check the log** for one clean `Cycle done`, then reload the page.
+
 ## 10. Backup
 
 - Add the dataset to your existing periodic snapshot task.
 - Exclude it from any replication target that is not encrypted. It holds a refresh token that can read your mailbox.
 - To move to new hardware, restore the dataset. The sign-in comes with it. If you only copy `config/` and `data/` and leave `keys/` behind, you will have to sign in again.
+
+### Starting again with an empty database
+
+Deleting `data/mailreminder.db` (or clearing its tables) makes the app forget what it has done, so it **does** read the mail again, but only some of it, and only if the saved positions go too:
+
+- The app finds new mail from a saved position per account (the "checkpoint"). With no checkpoint it looks back `Worker.BackfillDays` days (default 14) and no further. Mail older than that is not read again, so it will not reappear on the web page.
+- If you delete only the message rows and keep the checkpoints, nothing is re-read: the app carries on with new mail from where it was.
+- At about 1,000 emails a week, 14 days is around 2,000 emails. The app does at most `MaxMessagesPerCycle` (200) per cycle, one cycle every 10 minutes, so catching up takes a few hours. Only the emails that pass the filters are sent to the model, and that is the slow part.
+- Everything read again gets today's date as its processed date and all the current fields (sender, subject, repeat label), but its original received date.
+- It also forgets which reminders it made. In shadow mode that does no harm. With calendar writes on, it will look in your calendar first (it finds its own events by a hidden key) and skip any that are already there, but do this in shadow mode, with a snapshot taken first, so you can check the result before anything is written.
+- To read further back than 14 days once, raise `BackfillDays` before you start, then set it back.
 
 ## 11. When something goes wrong
 

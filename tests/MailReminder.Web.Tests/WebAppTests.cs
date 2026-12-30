@@ -42,7 +42,7 @@ public sealed class WebHarness : IAsyncDisposable
     public WebApplication App { get; private set; } = null!;
     public HttpClient Client { get; private set; } = null!;
 
-    public static async Task<WebHarness> StartAsync(Action<WebOptions>? configure = null)
+    public static async Task<WebHarness> StartAsync(Action<WebOptions>? configure = null, int detailDays = 30)
     {
         var h = new WebHarness();
         configure?.Invoke(h.Options);
@@ -54,7 +54,7 @@ public sealed class WebHarness : IAsyncDisposable
         var services = new WebAppServices(h.Options, new PassphraseCheck(Passphrase),
             new LoginThrottle(h.Options.MaxFailures, TimeSpan.FromMinutes(h.Options.LockoutMinutes), h.Clock),
             new SessionStore(TimeSpan.FromHours(h.Options.SessionHours), h.Clock),
-            h.Reader, new MailLinks(accounts), TimeZoneInfo.FindSystemTimeZoneById("Australia/Sydney"), h.Clock, NullLogger.Instance,
+            h.Reader, new MailLinks(accounts), TimeZoneInfo.FindSystemTimeZoneById("Australia/Sydney"), h.Clock, NullLogger.Instance, detailDays: detailDays,
             onLockout: () => { h.Lockouts++; return Task.CompletedTask; }, delayClock: h.Clock);
 
         var builder = WebApplication.CreateBuilder();
@@ -240,6 +240,115 @@ public class WebAppTests
         html.ShouldNotContain("<script", Case.Insensitive);
         html.ShouldNotContain("<img", Case.Insensitive);
         html.ShouldContain("&lt;script&gt;alert(1)");
+    }
+
+    [Fact]
+    public async Task The_sign_in_label_is_a_block_with_room_for_the_focus_ring_and_no_line_break_hack()
+    {
+        await using var h = await WebHarness.StartAsync();
+        var html = await (await h.GetAsync("/login", null)).Content.ReadAsStringAsync();
+
+        html.ShouldContain("<label class=\"block\" for=\"p\">Passphrase</label><input id=\"p\"");
+        html.ShouldNotContain("Passphrase</label><br>");
+        html.ShouldContain("label.block{display:block;margin:0 0 10px}");
+    }
+
+    [Fact]
+    public async Task A_repeated_item_is_labelled_on_the_page()
+    {
+        await using var h = await WebHarness.StartAsync();
+        h.Reader.Rows.Add(WebHarness.Row("m1", MessageOutcome.Shadow,
+            items: new MessageLogItem("appointment", "TGI Fridays", null, "31/12/2026 18:30", ValidationStatus.Accepted, IsRepeat: true)));
+        h.Reader.Rows.Add(WebHarness.Row("m2", MessageOutcome.Shadow,
+            items: new MessageLogItem("appointment", "TGI Fridays", null, "31/12/2026 18:30", ValidationStatus.Accepted)));
+        var html = await (await h.GetAsync("/", await h.SignInAsync())).Content.ReadAsStringAsync();
+
+        html.Split("(repeat: already handled)").Length.ShouldBe(2);   // exactly one of the two rows carries it
+    }
+
+    [Fact]
+    public async Task The_favicon_is_served_without_signing_in_and_is_one_fixed_icon_file()
+    {
+        await using var h = await WebHarness.StartAsync();
+        var r = await h.GetAsync("/favicon.ico", null);
+
+        r.StatusCode.ShouldBe(HttpStatusCode.OK);
+        r.Content.Headers.ContentType!.MediaType.ShouldBe("image/x-icon");
+        r.Headers.CacheControl!.ToString().ShouldContain("max-age=86400");
+        r.Headers.Contains("Set-Cookie").ShouldBeFalse();
+        var bytes = await r.Content.ReadAsByteArrayAsync();
+        bytes.Length.ShouldBeGreaterThan(100);
+        bytes.Take(4).ShouldBe(new byte[] { 0, 0, 1, 0 });   // the ICO header: reserved 0, type 1 (icon)
+        h.Reader.LastQuery.ShouldBeNull();                    // no database access for it
+    }
+
+    [Theory]
+    [InlineData("/favicon.png")]
+    [InlineData("/favicon.ico.bak")]
+    [InlineData("/favicon.ico/x")]
+    [InlineData("/assets/favicon.ico")]
+    [InlineData("/Assets/favicon.ico")]
+    public async Task Only_the_exact_favicon_path_serves_the_icon(string path)
+    {
+        await using var h = await WebHarness.StartAsync();
+        (await h.GetAsync(path, null)).StatusCode.ShouldBe(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task The_pages_link_to_the_icon_and_the_policy_allows_only_images_from_the_page_itself()
+    {
+        await using var h = await WebHarness.StartAsync();
+        var login = await h.GetAsync("/login", null);
+        (await login.Content.ReadAsStringAsync()).ShouldContain("<link rel=\"icon\" href=\"/favicon.ico\"");
+        login.Headers.GetValues("Content-Security-Policy").Single().ShouldContain("img-src 'self'");
+    }
+
+    [Fact]
+    public async Task The_page_shows_the_sender_and_subject_escaped_and_says_when_they_are_removed()
+    {
+        await using var h = await WebHarness.StartAsync();
+        h.Reader.Rows.Add(WebHarness.Row("m1", MessageOutcome.NoItems) with
+        {
+            Sender = "Bright Dental <reception@dentist.example>", Subject = "Your appointment on Friday",
+        });
+        h.Reader.Rows.Add(WebHarness.Row("m2", MessageOutcome.NoItems, domain: "x.example") with
+        {
+            Sender = "<script>alert(1)</script> <a@b.example>", Subject = "\"><img src=x onerror=alert(2)>",
+        });
+        var html = await (await h.GetAsync("/", await h.SignInAsync())).Content.ReadAsStringAsync();
+
+        html.ShouldContain("Bright Dental &lt;reception@dentist.example&gt;");
+        html.ShouldContain("Your appointment on Friday");
+        html.ShouldNotContain("<script", Case.Insensitive);
+        html.ShouldNotContain("<img", Case.Insensitive);
+        html.ShouldContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+        html.ShouldContain("The page lists the last 30 days: subjects and senders are removed after that.");
+    }
+
+    [Fact]
+    public async Task A_row_without_a_saved_sender_shows_its_domain_and_one_without_a_subject_says_so()
+    {
+        await using var h = await WebHarness.StartAsync();
+        h.Reader.Rows.Add(WebHarness.Row("old", MessageOutcome.Written, domain: "legacy.example"));   // from before the sender and subject were kept
+        var html = await (await h.GetAsync("/", await h.SignInAsync())).Content.ReadAsStringAsync();
+
+        html.ShouldContain("<td>legacy.example</td>");
+        html.ShouldContain("<span class=\"muted\">not recorded</span>");
+    }
+
+    [Theory]
+    [InlineData(30, "2026-12-01", "2026-12-01")]   // 29 days before 30/12 is the oldest day shown
+    [InlineData(30, "2026-11-30", "2026-12-01")]   // older than that is pulled forward
+    [InlineData(30, "2020-01-01", "2026-12-01")]
+    [InlineData(7, "2026-12-01", "2026-12-24")]
+    public async Task The_page_never_lists_days_older_than_the_detail_window(int detailDays, string asked, string used)
+    {
+        await using var h = await WebHarness.StartAsync(detailDays: detailDays);
+        (await h.GetAsync($"/?from={asked}&to=2026-12-30", await h.SignInAsync())).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        var local = DateOnly.Parse(used);
+        var expected = TimeZoneInfo.ConvertTimeToUtc(local.ToDateTime(TimeOnly.MinValue), TimeZoneInfo.FindSystemTimeZoneById("Australia/Sydney"));
+        h.Reader.LastQuery!.From.UtcDateTime.ShouldBe(expected);
     }
 
     [Theory]
@@ -497,7 +606,7 @@ public class WebUiServiceTests
     }
 
     private static WebUiService Service(WebOptions o, string? secret) =>
-        new(Microsoft.Extensions.Options.Options.Create(o), Microsoft.Extensions.Options.Options.Create(new WorkerOptions()), new FakeReader(), new FakeSecrets(secret),
+        new(Microsoft.Extensions.Options.Options.Create(o), Microsoft.Extensions.Options.Options.Create(new WorkerOptions()), Microsoft.Extensions.Options.Options.Create(new RetentionOptions()), new FakeReader(), new FakeSecrets(secret),
             new NoAlerts(), new MailLinks(Microsoft.Extensions.Options.Options.Create(new AccountsOptions())), TimeProvider.System, NullLoggerFactory.Instance);
 
     [Fact]

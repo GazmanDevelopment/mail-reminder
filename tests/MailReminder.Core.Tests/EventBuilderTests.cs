@@ -112,6 +112,61 @@ public class EventBuilderTests
         e.End.ShouldBe(new DateTime(2027, 1, 17));
     }
 
+    // ---- reminders for appointments closer than a week (issue #3) ----
+    // The test clock is 10/12/2026 11:00 Sydney time. Appointments below are local Sydney times.
+    private static ReminderEvent BuildAt(DateTime start, params (string, string?)[] cfg) =>
+        BuilderAt(NowUtc, cfg).Build(ValidAppt(start), Source, InviteDecision.None);
+
+    [Theory]
+    [InlineData("2026-12-20T10:00", 10080, true)]   // more than a week away: the one-week reminder
+    [InlineData("2026-12-17T11:01", 10080, true)]   // a minute more than a week
+    [InlineData("2026-12-17T11:00", 1440, true)]    // exactly a week: that reminder would fire now, so the next one is used
+    [InlineData("2026-12-13T10:00", 1440, true)]    // three days away: one day before
+    [InlineData("2026-12-11T11:01", 1440, true)]    // a minute more than a day
+    [InlineData("2026-12-11T11:00", 60, true)]      // exactly a day away: one hour before
+    [InlineData("2026-12-10T15:00", 60, true)]      // later today: one hour before
+    [InlineData("2026-12-10T12:01", 60, true)]      // a minute more than an hour
+    [InlineData("2026-12-10T12:00", 0, true)]       // exactly an hour away: at the start
+    [InlineData("2026-12-10T11:30", 0, true)]       // starts within the hour: at the start
+    [InlineData("2026-12-10T11:00", 0, false)]      // starting now: nothing to remind
+    [InlineData("2026-12-05T09:00", 0, false)]      // already past: no reminder
+    public void Appointment_reminder_steps_down_to_the_longest_one_that_is_still_ahead(string start, int minutes, bool on)
+    {
+        var e = BuildAt(DateTime.Parse(start));
+        (e.ReminderMinutesBeforeStart, e.ReminderOn).ShouldBe((minutes, on));
+    }
+
+    [Fact]
+    public void An_appointment_beyond_the_main_reminder_keeps_it_whatever_the_fallbacks_are() =>
+        BuildAt(new DateTime(2027, 1, 16, 10, 30, 0), ("Calendar:AppointmentReminderMinutes", "2880")).ReminderMinutesBeforeStart.ShouldBe(2880);
+
+    [Fact]
+    public void The_fallback_list_is_configurable()
+    {
+        // 3 days away, with fallbacks of 2 days and 3 hours: the one-week reminder has passed and 2 days (2880) is still ahead
+        var e = BuildAt(new DateTime(2026, 12, 13, 11, 0, 0), ("Calendar:ShortNoticeReminderMinutes:0", "2880"), ("Calendar:ShortNoticeReminderMinutes:1", "180"));
+        e.ReminderMinutesBeforeStart.ShouldBe(2880);
+        // the list replaces the defaults (it is not added to them): one hour away has no 60-minute step, so it is at the start
+        BuildAt(new DateTime(2026, 12, 10, 14, 0, 0), ("Calendar:ShortNoticeReminderMinutes:0", "2880")).ReminderMinutesBeforeStart.ShouldBe(0);
+    }
+
+    [Fact]
+    public void Fallbacks_not_shorter_than_the_main_reminder_are_ignored_whatever_their_order()
+    {
+        var c = new CalendarOptions { AppointmentReminderMinutes = 120, ShortNoticeReminderMinutes = [30, 1440, 120, 60, 60] };
+        c.AppointmentLeadTimes().ShouldBe([120, 60, 30]);
+        new CalendarOptions { AppointmentReminderMinutes = 60 }.AppointmentLeadTimes().ShouldBe([60]);   // the default 1440 and 60 are both too long
+        new CalendarOptions().AppointmentLeadTimes().ShouldBe([10080, 1440, 60]);
+    }
+
+    [Fact]
+    public void Bills_and_all_day_appointments_follow_their_own_rules_not_the_ladder()
+    {
+        BuilderAt(NowUtc).Build(ValidBill(due: new DateOnly(2026, 12, 12)), Source, InviteDecision.None).ReminderMinutesBeforeStart.ShouldBe(2340);   // unchanged: 2 days at 09:00 is 2880 - 540
+        var allDay = BuildAt(new DateTime(2026, 12, 13));
+        allDay.ReminderMinutesBeforeStart.ShouldBe(1440);   // an all-day appointment starts at midnight, so the same ladder applies
+    }
+
     [Fact] public void Built_in_appointment_reminder_default_is_one_week() =>
         new CalendarOptions().AppointmentReminderMinutes.ShouldBe(10080);
 

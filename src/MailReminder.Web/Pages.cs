@@ -26,7 +26,7 @@ public sealed class MailLinks(IOptions<AccountsOptions> accounts)
 
 public sealed record MessagesView(
     IReadOnlyList<MessageLogRow> Rows, int Total, DateOnly From, DateOnly To, int Page, int PageCount, int PageSize,
-    TimeZoneInfo TimeZone, MailLinks Links);
+    TimeZoneInfo TimeZone, MailLinks Links, int DetailDays = 0);
 
 /// <summary>
 /// All HTML is built here and every value that did not come from a constant goes through <see cref="Enc"/>. Email-derived text (the
@@ -52,6 +52,7 @@ public static class Pages
         form.inline{display:inline;margin:0}
         .bar{background:#fff;border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:14px;box-shadow:0 1px 2px rgba(13,83,2,.06)}
         label{margin-right:8px;font-weight:700;font-size:14px}
+        label.block{display:block;margin:0 0 10px}   /* room for the 5px focus ring between the label and the box */
         input{font:inherit;padding:6px 9px;border:1px solid #c9bf9f;border-radius:5px;background:#fff;color:var(--ink)}
         input:focus,button:focus,a:focus{outline:3px solid var(--green);outline-offset:2px}
         .top button:focus{outline-color:var(--cream)}
@@ -67,6 +68,7 @@ public static class Pages
         tbody tr:hover{background:#fff6d9}
         tbody tr:last-child td{border-bottom:0}
         td:nth-child(1),td:nth-child(2),td:last-child{white-space:nowrap}
+        td:nth-child(3),td:nth-child(4){word-break:break-word;min-width:9em}
         a{color:var(--green);font-weight:700;text-underline-offset:2px;white-space:nowrap}
         a:hover{color:var(--green-dark)}
         .badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap}
@@ -77,14 +79,14 @@ public static class Pages
         .login{max-width:360px;margin:10vh auto 0;padding:22px}
         .login h1{margin-bottom:10px}
         .login input{width:100%}
-        @media(max-width:700px){th:nth-child(2),td:nth-child(2),th:nth-child(3),td:nth-child(3){display:none}}
+        @media(max-width:700px){th:nth-child(2),td:nth-child(2){display:none}}
         """;
 
     private static string Shell(string title, string nonce, string body, string nav = "") =>
         $"""
         <!doctype html>
         <html lang="en-AU"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-        <meta name="robots" content="noindex"><meta name="color-scheme" content="light"><title>{Enc(title)}</title><style nonce="{Enc(nonce)}">{Css}</style></head>
+        <meta name="robots" content="noindex"><meta name="color-scheme" content="light"><link rel="icon" href="/favicon.ico" sizes="any"><title>{Enc(title)}</title><style nonce="{Enc(nonce)}">{Css}</style></head>
         <body><div class="top"><div class="in"><span class="brand">Mail reminder<small>Processed mail log</small></span>{nav}</div></div>
         <main>{body}</main></body></html>
         """;
@@ -94,7 +96,7 @@ public static class Pages
             $"""
             <div class="bar login"><h1>Sign in</h1>
             <form method="post" action="/login">
-            <p><label for="p">Passphrase</label><br><input id="p" name="passphrase" type="password" autocomplete="current-password" autofocus required maxlength="{PassphraseCheck.MaxInputLength}"></p>
+            <p><label class="block" for="p">Passphrase</label><input id="p" name="passphrase" type="password" autocomplete="current-password" autofocus required maxlength="{PassphraseCheck.MaxInputLength}"></p>
             {(error is null ? "" : $"<p class=\"err\">{Enc(error)}</p>")}
             <button type="submit">Sign in</button></form></div>
             """);
@@ -106,12 +108,14 @@ public static class Pages
         sb.Append($"<form class=\"bar\" method=\"get\" action=\"/\"><label for=\"from\">From</label><input id=\"from\" name=\"from\" type=\"date\" value=\"{Iso(v.From)}\">");
         sb.Append($"<label for=\"to\">To</label><input id=\"to\" name=\"to\" type=\"date\" value=\"{Iso(v.To)}\"> <button type=\"submit\">Show</button></form>");
         sb.Append($"<p class=\"muted\">{v.Total.ToString(CultureInfo.InvariantCulture)} email{(v.Total == 1 ? "" : "s")} received {Fmt(v.From)} to {Fmt(v.To)}. ")
-          .Append("\"Safe to archive\": the app made an event from everything it found. \"Glance first\": it found nothing in the email, so archive it only if it is not a bill or appointment. \"Keep for now\": something is waiting on you, or no event exists yet. This is advice only: the page cannot change your mail.</p>");
+          .Append("\"Safe to archive\": the app made an event from everything it found. \"Glance first\": it found nothing in the email, so archive it only if it is not a bill or appointment. \"Keep for now\": something is waiting on you, or no event exists yet. This is advice only: the page cannot change your mail.")
+          .Append(v.DetailDays > 0 ? $" The page lists the last {v.DetailDays.ToString(CultureInfo.InvariantCulture)} days: subjects and senders are removed after that." : "")
+          .Append("</p>");
 
         if (v.Rows.Count == 0) sb.Append("<p>Nothing in this range.</p>");
         else
         {
-            sb.Append("<div class=\"wrap\"><table><thead><tr><th>Received</th><th>Account</th><th>Sender</th><th>Status</th><th>What it found</th><th>Archive?</th><th></th></tr></thead><tbody>");
+            sb.Append("<div class=\"wrap\"><table><thead><tr><th>Received</th><th>Account</th><th>From</th><th>Subject</th><th>Status</th><th>What it found</th><th>Archive?</th><th></th></tr></thead><tbody>");
             foreach (var row in v.Rows) AppendRow(sb, row, v);
             sb.Append("</tbody></table></div>");
             AppendPager(sb, v);
@@ -128,7 +132,8 @@ public static class Pages
         var link = v.Links.For(row.AccountId, row.MessageId);
 
         sb.Append("<tr><td>").Append(Enc(received)).Append("</td><td>").Append(Enc(row.AccountId)).Append("</td><td>")
-          .Append(row.SenderDomain is null ? "<span class=\"muted\">not recorded</span>" : Enc(row.SenderDomain)).Append("</td><td>")
+          .Append(row.Sender is not null ? Enc(row.Sender) : row.SenderDomain is not null ? Enc(row.SenderDomain) : "<span class=\"muted\">not recorded</span>").Append("</td><td>")
+          .Append(row.Subject is not null ? Enc(row.Subject) : "<span class=\"muted\">not recorded</span>").Append("</td><td>")
           .Append($"<span class=\"badge {group}\">{Enc(MessageStatus.Label(row.Outcome, row.Attempts))}</span></td><td>");
         if (row.Items.Count == 0) sb.Append("<span class=\"muted\">-</span>");
         foreach (var item in row.Items)
@@ -136,6 +141,7 @@ public static class Pages
             var parts = new[] { item.Counterparty, item.Kind, item.Amount, item.Date }.Where(p => !string.IsNullOrEmpty(p));
             sb.Append("<div>").Append(Enc(string.Join(" · ", parts)));
             if (item.Validation != ValidationStatus.Accepted) sb.Append(" <span class=\"muted\">(").Append(Enc(item.Validation.ToString().ToLowerInvariant())).Append(")</span>");
+            if (item.IsRepeat) sb.Append(" <span class=\"muted\">(repeat: already handled)</span>");
             sb.Append("</div>");
         }
         sb.Append("</td><td>").Append(advice switch

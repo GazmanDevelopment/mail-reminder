@@ -14,14 +14,67 @@ public static class SenderDomains
     }
 }
 
-/// <summary>One item the model found in a message, trimmed to what a person needs to recognise the email. Untrusted text: always escape it.</summary>
-public sealed record MessageLogItem(string Kind, string Counterparty, string? Amount, string? Date, ValidationStatus Validation);
+/// <summary>
+/// The only free text from an email that the message log keeps: the subject and who it was from. Both are untrusted, so they are cleaned
+/// before they are stored: control characters, invisible direction and formatting characters (which can make text read backwards) and
+/// line breaks are removed, runs of spaces collapse to one, and the result is cut short. Always HTML-escape them when showing them.
+/// </summary>
+public static class MessageDetails
+{
+    public const int MaxSubject = 200;
+    public const int MaxName = 60;
+    public const int MaxAddress = 100;
 
-/// <summary>One processed message as the web page shows it. Never a subject, a body or a full address.</summary>
+    /// <summary>"Name &lt;address&gt;", or just the address when there is no name (or the name is the address). Null when there is neither.</summary>
+    public static string? Sender(string? name, string? address)
+    {
+        var addr = Clean(address, MaxAddress);
+        var who = Clean(name, MaxName);
+        if (who is not null && who.Contains('@')) who = null;   // a name that is itself an address is how a sender passes for someone else
+        if (who is not null && addr is not null && who.Equals(addr, StringComparison.OrdinalIgnoreCase)) who = null;
+        if (addr is null) return who;
+        return who is null ? addr : $"{who} <{addr}>";
+    }
+
+    public static string? Subject(string? subject) => Clean(subject, MaxSubject);
+
+    internal static string? Clean(string? text, int max)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var sb = new System.Text.StringBuilder(Math.Min(text.Length, max + 1));
+        var pendingSpace = false;
+        foreach (var c in text)
+        {
+            if (c is '\r' or '\n' or '\t' or '\v' or '\f' or '\u0085' or '\u2028' or '\u2029' || (char.IsWhiteSpace(c) && !char.IsControl(c)))
+            {
+                pendingSpace = sb.Length > 0;   // no space at the start; one space for any run
+                continue;
+            }
+            var category = char.GetUnicodeCategory(c);
+            if (char.IsControl(c) || category is System.Globalization.UnicodeCategory.Format or System.Globalization.UnicodeCategory.PrivateUse
+                or System.Globalization.UnicodeCategory.OtherNotAssigned) continue;   // includes the direction overrides and zero-width characters
+            if (pendingSpace) { sb.Append(' '); pendingSpace = false; }
+            sb.Append(c);
+        }
+        var s = sb.ToString();
+        if (s.Length == 0) return null;
+        if (s.Length <= max) return s;
+        var cut = s[..max];
+        if (char.IsHighSurrogate(cut[^1])) cut = cut[..^1];   // never leave half of an emoji
+        return cut.TrimEnd() + "…";
+    }
+}
+
+/// <summary>One item the model found in a message, trimmed to what a person needs to recognise the email. Untrusted text: always escape it.</summary>
+public sealed record MessageLogItem(string Kind, string Counterparty, string? Amount, string? Date, ValidationStatus Validation, bool IsRepeat = false);   // IsRepeat: the app saw the same thing in an earlier email or already in the calendar
+
+/// <summary>One processed message as the web page shows it. The sender and subject are there only until retention blanks them; never a body.</summary>
 public sealed record MessageLogRow(
     string AccountId, string MessageId, DateTimeOffset ReceivedAt, DateTimeOffset ProcessedAt,
     MessageOutcome Outcome, int Attempts, string? SenderDomain, IReadOnlyList<MessageLogItem> Items,
-    int? ItemsWaiting = null);   // items held back or rejected, recorded when the message was saved; null for rows from before v0.8.0
+    int? ItemsWaiting = null,   // items held back or rejected, recorded when the message was saved; null for rows from before v0.8.0
+    string? Sender = null,      // "Name <address>", cleaned; null for rows from before v0.9.0 or after retention blanked it
+    string? Subject = null);
 
 public sealed record MessageLogQuery(DateTimeOffset From, DateTimeOffset ToExclusive, int Skip, int Take);
 

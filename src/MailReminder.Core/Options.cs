@@ -149,8 +149,33 @@ public sealed class CalendarOptions : IValidatableObject
     public int AppointmentReminderMinutes { get; set; } = 10080;
     /// <summary>Microsoft documents no upper limit, so this is our own sanity cap (4 weeks): a typo fails at start-up, not at the first calendar write.</summary>
     public const int MaxAppointmentReminderMinutes = 40320;
+    /// <summary>
+    /// Shorter reminders to fall back on when an appointment is closer than <see cref="AppointmentReminderMinutes"/>: the first one
+    /// that still lies in the future is used. Not set means 1440 (1 day) then 60 (1 hour). Entries not shorter than the main reminder are ignored.
+    /// </summary>
+    // Left null and defaulted in code, not in the shipped appsettings.json: lists from two settings files are merged entry by entry,
+    // so a default written in the shipped file would be blended with the list in the owner's file instead of replaced by it.
+    public List<int>? ShortNoticeReminderMinutes { get; set; }
+    public static readonly int[] DefaultShortNoticeReminderMinutes = [1440, 60];
+
+    /// <summary>Reminder lead times in the order they are tried: the main one, then the shorter ones, longest first.</summary>
+    public IReadOnlyList<int> AppointmentLeadTimes() =>
+        [AppointmentReminderMinutes, .. (ShortNoticeReminderMinutes ?? [.. DefaultShortNoticeReminderMinutes])
+            .Where(m => m >= 0 && m < AppointmentReminderMinutes).Distinct().OrderByDescending(m => m)];
     /// <summary>How long an appointment lasts when the email gives a start time but no end time. All-day items are unaffected.</summary>
     public int DefaultAppointmentMinutes { get; set; } = 30;
+    /// <summary>
+    /// Two appointments for what looks like the same provider count as one when their start times are this many minutes apart or less
+    /// (a booking and its confirmation). Kept small on purpose: back-to-back slots for two people must stay separate. 0 means only the very same
+    /// minute. Names are compared loosely, times strictly.
+    /// </summary>
+    public int DuplicateWindowMinutes { get; set; } = 10;
+    public const int MaxDuplicateWindowMinutes = 240;
+    /// <summary>
+    /// Before writing an appointment, look in the owner's calendar for an event at about that time whose subject mentions the same name
+    /// (one added by hand, or by another tool) and skip the write if there is one. Only when calendar writes are on.
+    /// </summary>
+    public bool CheckCalendarForDuplicates { get; set; } = true;
     public const int MaxDefaultAppointmentMinutes = 1440;
 
     // A method, not a property: DataAnnotations reads every property and this throws on bad config.
@@ -164,6 +189,9 @@ public sealed class CalendarOptions : IValidatableObject
         if (BillReminderDaysBefore < 1) yield return OptionRules.Error(nameof(BillReminderDaysBefore), "BillReminderDaysBefore must be at least 1 so the reminder precedes the due date.");
         if (!TimeOnly.TryParseExact(BillReminderTime, "HH:mm", out _)) yield return OptionRules.Error(nameof(BillReminderTime), "BillReminderTime must be HH:mm.");
         if (AppointmentReminderMinutes is < 0 or > MaxAppointmentReminderMinutes) yield return OptionRules.Error(nameof(AppointmentReminderMinutes), $"AppointmentReminderMinutes must be between 0 and {MaxAppointmentReminderMinutes} (4 weeks). 10080 is one week.");
+        foreach (var m in ShortNoticeReminderMinutes ?? [])
+            if (m is < 0 or > MaxAppointmentReminderMinutes) yield return OptionRules.Error(nameof(ShortNoticeReminderMinutes), $"Every ShortNoticeReminderMinutes entry must be between 0 and {MaxAppointmentReminderMinutes}.");
+        if (DuplicateWindowMinutes is < 0 or > MaxDuplicateWindowMinutes) yield return OptionRules.Error(nameof(DuplicateWindowMinutes), $"DuplicateWindowMinutes must be between 0 and {MaxDuplicateWindowMinutes}.");
         if (DefaultAppointmentMinutes is < 1 or > MaxDefaultAppointmentMinutes) yield return OptionRules.Error(nameof(DefaultAppointmentMinutes), $"DefaultAppointmentMinutes must be between 1 and {MaxDefaultAppointmentMinutes}.");
     }
 }
@@ -407,10 +435,19 @@ public sealed class RetentionOptions : IValidatableObject
     public const string SectionName = "Retention";
     public int ExtractionDays { get; set; } = 90;
     public int MessageLogDays { get; set; } = 365;
+    /// <summary>
+    /// How long the subject and sender of a processed message are kept, counted from when it was processed. After that they are blanked
+    /// (the row stays as the "already processed" marker until MessageLogDays), and the web page only lists this many days.
+    /// </summary>
+    public int MessageDetailDays { get; set; } = 30;
+
+    /// <summary>The details live on the message row, so they can never outlast it: <see cref="MessageDetailDays"/> capped at <see cref="MessageLogDays"/>.</summary>
+    public int GetEffectiveMessageDetailDays() => Math.Min(MessageDetailDays, MessageLogDays);
 
     public IEnumerable<ValidationResult> Validate(ValidationContext context)
     {
         if (ExtractionDays < 1) yield return OptionRules.Error(nameof(ExtractionDays), "ExtractionDays must be at least 1.");
         if (MessageLogDays < 1) yield return OptionRules.Error(nameof(MessageLogDays), "MessageLogDays must be at least 1.");
+        if (MessageDetailDays is < 1 or > 365) yield return OptionRules.Error(nameof(MessageDetailDays), "MessageDetailDays must be between 1 and 365.");
     }
 }

@@ -68,7 +68,8 @@ public sealed record ReminderEvent(
     DateTime Start, DateTime End, bool IsAllDay, string TimeZone,
     EventShowAs ShowAs, int ReminderMinutesBeforeStart,
     IReadOnlyList<string> Categories, string Body, string? Location,
-    IReadOnlyList<Attendee> Attendees);
+    IReadOnlyList<Attendee> Attendees,
+    bool ReminderOn = true);   // false when the appointment has already started, so a reminder could only be overdue
 
 public sealed record CalendarWriteResult(CalendarWriteStatus Status, string? EventId);
 

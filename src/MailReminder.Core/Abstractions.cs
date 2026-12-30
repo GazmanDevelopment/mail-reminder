@@ -76,14 +76,16 @@ public enum ReminderStatus { Shadow, Created, Review, Failed }
 
 public sealed record ExtractionRecord(
     int ItemIndex, string Model, string PromptVersion, string RawJson, string? SourceExcerpt,
-    ValidationStatus Validation, IReadOnlyList<string> Reasons);
+    ValidationStatus Validation, IReadOnlyList<string> Reasons,
+    string? DuplicateOf = null);   // the dedupe key of the earlier reminder this item repeats ("calendar" for an event already in the calendar); shown on the web page
 
 /// <summary>
 /// <see cref="GraphEventId"/> is set only when a calendar event exists for this reminder (written now, or found already
 /// there). <see cref="Attendees"/> are the roles the invite policy resolved; no invites are sent until phase 6.
 /// </summary>
 public sealed record ReminderCommit(string DedupeKey, ReminderStatus Status, IReadOnlyList<InviteRole> Attendees, string? GraphEventId = null,
-    IReadOnlyList<InviteRole>? Invited = null);   // Invited: the roles this write really put on a new event. Null when nothing was written now.
+    IReadOnlyList<InviteRole>? Invited = null,   // Invited: the roles this write really put on a new event. Null when nothing was written now.
+    ItemMatch? Match = null);                    // what later emails are compared with to spot a repeat
 
 /// <summary>What the store knows about a dedupe key. <see cref="IsWritten"/> is false for a shadow row.</summary>
 public sealed record ReminderRecord(string DedupeKey, ReminderStatus Status, string? GraphEventId)
@@ -94,8 +96,23 @@ public sealed record ReminderRecord(string DedupeKey, ReminderStatus Status, str
 public sealed record ItemCommit(ExtractionRecord Extraction, ReminderCommit? Reminder);
 
 /// <summary>Everything one message produced. Saved in one transaction, so a crash can never leave half of it behind.</summary>
-/// <summary><paramref name="SenderDomain"/> is only the domain of the From address (for the web page), never the address itself.</summary>
-public sealed record MessageCommit(ProcessedMessage Message, DateTimeOffset ReceivedAt, IReadOnlyList<ItemCommit> Items, string? SenderDomain = null);
+/// <summary>
+/// <paramref name="SenderDomain"/> is the domain of the From address. <paramref name="SenderDisplay"/> ("Name &lt;address&gt;") and
+/// <paramref name="Subject"/> are cleaned and shortened by <see cref="MessageDetails"/>; they are for the web page only and retention
+/// blanks them after <c>Retention.MessageDetailDays</c>. Never logged.
+/// </summary>
+public sealed record MessageCommit(
+    ProcessedMessage Message, DateTimeOffset ReceivedAt, IReadOnlyList<ItemCommit> Items, string? SenderDomain = null,
+    string? SenderDisplay = null, string? Subject = null)
+{
+    /// <summary>Fills in the sender's domain, the sender and the subject from the message itself.</summary>
+    public MessageCommit WithDetailsFrom(MailItem mail) => this with
+    {
+        SenderDomain = SenderDomains.Of(mail.FromAddress),
+        SenderDisplay = MessageDetails.Sender(mail.FromName, mail.FromAddress),
+        Subject = MessageDetails.Subject(mail.Subject),
+    };
+}
 
 public sealed record CommitResult(int RemindersAdded, int DuplicateReminders);
 
@@ -106,7 +123,17 @@ public interface IStateStore
     Task<ProcessedMessage?> GetMessageAsync(string accountId, string messageId, CancellationToken ct);
     Task<CommitResult> CommitMessageAsync(MessageCommit commit, CancellationToken ct);
     Task<ReminderRecord?> GetReminderAsync(string dedupeKey, CancellationToken ct);
-    Task<int> PurgeAsync(DateTimeOffset now, int extractionDays, int messageLogDays, CancellationToken ct);
+    /// <summary>
+    /// Earlier Created or Shadow reminders of this kind whose <see cref="ItemMatch.At"/> lies in [<paramref name="atFrom"/>, <paramref name="atTo"/>]
+    /// (compared as text; both formats sort in time order). Reminders saved before v0.9.0 carry no match data and are not returned.
+    /// </summary>
+    Task<IReadOnlyList<ReminderMatchRecord>> GetReminderCandidatesAsync(ItemKind kind, string atFrom, string atTo, CancellationToken ct);
+    /// <summary>
+    /// Deletes extractions older than <paramref name="extractionDays"/> and message rows older than <paramref name="messageLogDays"/>, and
+    /// blanks the subject and sender of messages processed more than <paramref name="messageDetailDays"/> ago (their row stays as the
+    /// "already processed" marker). Returns the number of rows changed.
+    /// </summary>
+    Task<int> PurgeAsync(DateTimeOffset now, int extractionDays, int messageLogDays, int messageDetailDays, CancellationToken ct);
     /// <summary>Counts for the daily digest: messages finished since <paramref name="since"/> by outcome, and review items created since <paramref name="reviewSince"/>.</summary>
     Task<DigestStats> GetDigestStatsAsync(DateTimeOffset since, DateTimeOffset reviewSince, CancellationToken ct);
 }

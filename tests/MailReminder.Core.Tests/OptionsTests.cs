@@ -20,6 +20,7 @@ public class OptionsTests
         Options<InviteesOptions>().Work.WorkingHours.EndTime.ShouldBe(new TimeOnly(17, 30));
         Options<AlertsOptions>().Topic.ShouldBe("mail-reminder");
         Options<RetentionOptions>().ExtractionDays.ShouldBe(90);
+        Options<RetentionOptions>().MessageDetailDays.ShouldBe(30);
     }
 
     [Fact]
@@ -101,6 +102,10 @@ public class OptionsTests
     [InlineData("Calendar:BillReminderDaysBefore", "0")]
     [InlineData("Calendar:AppointmentReminderMinutes", "-5")]
     [InlineData("Calendar:AppointmentReminderMinutes", "40321")]
+    [InlineData("Calendar:DuplicateWindowMinutes", "-1")]
+    [InlineData("Calendar:DuplicateWindowMinutes", "241")]
+    [InlineData("Calendar:ShortNoticeReminderMinutes:0", "-1")]
+    [InlineData("Calendar:ShortNoticeReminderMinutes:0", "40321")]
     [InlineData("Calendar:DefaultAppointmentMinutes", "0")]
     [InlineData("Calendar:DefaultAppointmentMinutes", "-30")]
     [InlineData("Calendar:DefaultAppointmentMinutes", "1441")]
@@ -170,7 +175,19 @@ public class OptionsTests
     [Theory]
     [InlineData("Retention:ExtractionDays", "0")]
     [InlineData("Retention:MessageLogDays", "0")]
+    [InlineData("Retention:MessageDetailDays", "0")]
+    [InlineData("Retention:MessageDetailDays", "366")]
+    [InlineData("Retention:MessageDetailDays", "-1")]
     public void Retention_rejects(string key, string value) => Should.Throw<OptionsValidationException>(() => Options<RetentionOptions>((key, value)));
+
+    [Fact]
+    public void The_detail_days_never_outlast_the_message_log_and_an_old_short_log_setting_still_starts()
+    {
+        var o = Options<RetentionOptions>(("Retention:MessageLogDays", "14"));   // set before the detail setting existed
+        o.GetEffectiveMessageDetailDays().ShouldBe(14);
+        Options<RetentionOptions>().GetEffectiveMessageDetailDays().ShouldBe(30);
+        Options<RetentionOptions>(("Retention:MessageDetailDays", "7")).GetEffectiveMessageDetailDays().ShouldBe(7);
+    }
 
     [Fact]
     public void Core_services_resolve_from_the_container()

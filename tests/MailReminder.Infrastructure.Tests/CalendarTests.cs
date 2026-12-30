@@ -119,6 +119,41 @@ public class GraphCalendarSinkTests
 
     // ---------------- what is created ----------------
 
+    // ---------------- looking at what is already in the calendar ----------------
+
+    [Fact]
+    public async Task Listing_asks_for_the_window_in_UTC_and_returns_id_and_subject_without_cancelled_events()
+    {
+        var h = new RouterHandler().Json("me/calendarView",
+            """{"value":[{"id":"e1","subject":"Dinner at TGI Fridays","isCancelled":false},{"id":"e2","subject":"Called off","isCancelled":true},{"id":"e3"},{"subject":"no id"},{"id":"e4","subject":"Ours","singleValueExtendedProperties":[{"id":"x","value":"abc123"}]}]}""");
+        var events = await Sink(h).ListEventsAsync(new DateTimeOffset(2027, 1, 15, 7, 0, 0, TimeSpan.Zero), new DateTimeOffset(2027, 1, 15, 8, 1, 0, TimeSpan.Zero), default);
+
+        events.Select(e => (e.Id, e.Subject, e.Key)).ShouldBe([("e1", "Dinner at TGI Fridays", (string?)null), ("e3", "", null), ("e4", "Ours", "abc123")]);
+        var url = Uri.UnescapeDataString(h.Requests.Single().ToString());
+        url.ShouldContain("startDateTime=2027-01-15T07:00:00Z");
+        url.ShouldContain("endDateTime=2027-01-15T08:01:00Z");
+        url.ShouldContain("$select=id,subject,isCancelled");
+        url.ShouldContain($"$expand=singleValueExtendedProperties($filter=id eq '{GraphCalendarSink.ExtendedPropertyId}')");   // so the app's own events can be told apart
+        h.Messages.Single().Method.ShouldBe(HttpMethod.Get);   // it only ever reads
+    }
+
+    [Fact]
+    public async Task Listing_with_no_events_or_an_odd_answer_returns_nothing()
+    {
+        (await Sink(new RouterHandler().Json("me/calendarView", "{\"value\":[]}")).ListEventsAsync(DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, default)).ShouldBeEmpty();
+        (await Sink(new RouterHandler().Json("me/calendarView", "{}")).ListEventsAsync(DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, default)).ShouldBeEmpty();
+        (await new DisabledCalendarSink().ListEventsAsync(DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, default)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task An_event_that_has_already_started_is_created_with_its_reminder_switched_off()
+    {
+        var h = EmptyCalendar();
+        await Sink(h).CreateAsync(Appointment() with { ReminderMinutesBeforeStart = 0, ReminderOn = false }, default);
+        var b = PostedBody(h);
+        b["isReminderOn"]!.GetValue<bool>().ShouldBeFalse();
+    }
+
     [Fact]
     public async Task Creates_an_all_day_bill_event_with_the_reminder_category_and_key()
     {
@@ -490,7 +525,7 @@ public class ReminderStoreTests : IDisposable
     {
         var s = await Store();
         await s.CommitMessageAsync(Commit("m1", "k1", ReminderStatus.Created, "AAMk-1", MessageOutcome.Written), default);
-        await s.PurgeAsync(_clock.Now.AddDays(1000), 90, 365, default);
+        await s.PurgeAsync(_clock.Now.AddDays(1000), 90, 365, 30, default);
         (await s.GetReminderAsync("k1", default))!.GraphEventId.ShouldBe("AAMk-1");
     }
 }

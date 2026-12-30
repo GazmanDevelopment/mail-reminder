@@ -7,7 +7,7 @@ namespace MailReminder.Infrastructure.Persistence;
 
 /// <summary>
 /// The message log for the web page. It opens the database read-only (and sets query_only as well), so nothing on this path can
-/// write, whatever the SQL says. Only the sender's domain and a short summary of each item leave the database, never a body.
+/// write, whatever the SQL says. The sender and subject (cleaned and shortened when stored, and blanked by retention), the sender's domain and a short summary of each item leave the database, never a body.
 /// </summary>
 public sealed class SqliteMessageLogReader : IMessageLogReader
 {
@@ -49,12 +49,12 @@ public sealed class SqliteMessageLogReader : IMessageLogReader
             total = Convert.ToInt32(await count.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
         }
 
-        var rows = new List<(string Account, string Message, DateTimeOffset Received, DateTimeOffset Processed, MessageOutcome Outcome, int Attempts, string? Domain, int? Waiting)>();
+        var rows = new List<(string Account, string Message, DateTimeOffset Received, DateTimeOffset Processed, MessageOutcome Outcome, int Attempts, string? Domain, int? Waiting, string? Sender, string? Subject)>();
         await using (var list = conn.CreateCommand())
         {
             list.CommandText =
                 """
-                SELECT account_id, message_id, received_at, processed_at, outcome, attempts, sender_domain, items_waiting
+                SELECT account_id, message_id, received_at, processed_at, outcome, attempts, sender_domain, items_waiting, sender, subject
                 FROM processed_messages WHERE received_at >= $f AND received_at < $t
                 ORDER BY received_at DESC, rowid DESC LIMIT $take OFFSET $skip
                 """;
@@ -67,21 +67,22 @@ public sealed class SqliteMessageLogReader : IMessageLogReader
             {
                 if (!Enum.TryParse<MessageOutcome>(r.GetString(4), out var outcome)) outcome = MessageOutcome.Error;
                 rows.Add((r.GetString(0), r.GetString(1), ParseTime(r.GetString(2)), ParseTime(r.GetString(3)), outcome, r.GetInt32(5),
-                    r.IsDBNull(6) ? null : r.GetString(6), r.IsDBNull(7) ? null : r.GetInt32(7)));
+                    r.IsDBNull(6) ? null : r.GetString(6), r.IsDBNull(7) ? null : r.GetInt32(7),
+                    r.IsDBNull(8) ? null : r.GetString(8), r.IsDBNull(9) ? null : r.GetString(9)));
             }
         }
 
         var result = new List<MessageLogRow>(rows.Count);
         foreach (var row in rows)
             result.Add(new MessageLogRow(row.Account, row.Message, row.Received, row.Processed, row.Outcome, row.Attempts, row.Domain,
-                await ReadItemsAsync(conn, row.Account, row.Message, ct), row.Waiting));
+                await ReadItemsAsync(conn, row.Account, row.Message, ct), row.Waiting, row.Sender, row.Subject));
         return new MessageLogPage(result, total);
     }
 
     private static async Task<IReadOnlyList<MessageLogItem>> ReadItemsAsync(SqliteConnection conn, string account, string message, CancellationToken ct)
     {
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT item_index, raw_json, validation FROM extractions WHERE account_id = $a AND message_id = $m ORDER BY id";
+        cmd.CommandText = "SELECT item_index, raw_json, validation, duplicate_of FROM extractions WHERE account_id = $a AND message_id = $m ORDER BY id";
         cmd.Parameters.AddWithValue("$a", account);
         cmd.Parameters.AddWithValue("$m", message);
         var byIndex = new SortedDictionary<int, MessageLogItem>();   // a message that was saved twice keeps its latest rows
@@ -89,7 +90,7 @@ public sealed class SqliteMessageLogReader : IMessageLogReader
         while (await r.ReadAsync(ct))
         {
             if (!Enum.TryParse<ValidationStatus>(r.GetString(2), out var validation)) validation = ValidationStatus.Review;
-            byIndex[r.GetInt32(0)] = Summarise(r.GetString(1), validation);
+            byIndex[r.GetInt32(0)] = Summarise(r.GetString(1), validation) with { IsRepeat = !r.IsDBNull(3) };
         }
         return [.. byIndex.Values];
     }

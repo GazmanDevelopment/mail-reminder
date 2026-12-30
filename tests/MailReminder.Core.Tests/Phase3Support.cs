@@ -18,6 +18,7 @@ public sealed class InMemoryStore : IStateStore
     public Dictionary<(string, string), ProcessedMessage> Messages { get; } = [];
     public List<MessageCommit> Commits { get; } = [];
     public Dictionary<string, ReminderRecord> Reminders { get; } = [];
+    public Dictionary<string, ReminderMatchRecord> Matches { get; } = [];
     public HashSet<string> ReminderKeys => [.. Reminders.Keys];
     public int Purges { get; private set; }
     public int ReminderRows { get; private set; }
@@ -34,8 +35,16 @@ public sealed class InMemoryStore : IStateStore
         int added = 0, dup = 0;
         foreach (var r in commit.Items.Select(i => i.Reminder).OfType<ReminderCommit>())
         {
-            if (!Reminders.TryGetValue(r.DedupeKey, out var known)) { Reminders[r.DedupeKey] = new ReminderRecord(r.DedupeKey, r.Status, r.GraphEventId); added++; ReminderRows++; }
-            else if (!known.IsWritten && r.GraphEventId is not null) { Reminders[r.DedupeKey] = new ReminderRecord(r.DedupeKey, r.Status, r.GraphEventId); added++; }   // shadow row becomes real
+            if (!Reminders.TryGetValue(r.DedupeKey, out var known))
+            {
+                Reminders[r.DedupeKey] = new ReminderRecord(r.DedupeKey, r.Status, r.GraphEventId); added++; ReminderRows++;
+                if (r.Match is not null) Matches[r.DedupeKey] = new ReminderMatchRecord(r.DedupeKey, r.Status, r.GraphEventId, r.Match);
+            }
+            else if (!known.IsWritten && r.GraphEventId is not null)   // shadow row becomes real
+            {
+                Reminders[r.DedupeKey] = new ReminderRecord(r.DedupeKey, r.Status, r.GraphEventId); added++;
+                if (Matches.TryGetValue(r.DedupeKey, out var m)) Matches[r.DedupeKey] = m with { Status = r.Status, GraphEventId = r.GraphEventId };
+            }
             else dup++;
         }
         return Task.FromResult(new CommitResult(added, dup));
@@ -43,7 +52,16 @@ public sealed class InMemoryStore : IStateStore
 
     public Task<ReminderRecord?> GetReminderAsync(string dedupeKey, CancellationToken ct) => Task.FromResult(Reminders.GetValueOrDefault(dedupeKey));
 
-    public Task<int> PurgeAsync(DateTimeOffset now, int extractionDays, int messageLogDays, CancellationToken ct) { Purges++; return Task.FromResult(0); }
+    public int CandidateLookups { get; private set; }
+    public Task<IReadOnlyList<ReminderMatchRecord>> GetReminderCandidatesAsync(ItemKind kind, string atFrom, string atTo, CancellationToken ct)
+    {
+        CandidateLookups++;
+        return Task.FromResult<IReadOnlyList<ReminderMatchRecord>>([.. Matches.Values.Where(m =>
+            m.Match.Kind == kind && string.CompareOrdinal(m.Match.At, atFrom) >= 0 && string.CompareOrdinal(m.Match.At, atTo) <= 0
+            && m.Status is ReminderStatus.Created or ReminderStatus.Shadow)]);
+    }
+
+    public Task<int> PurgeAsync(DateTimeOffset now, int extractionDays, int messageLogDays, int messageDetailDays, CancellationToken ct) { Purges++; return Task.FromResult(0); }
     public DigestStats Stats { get; set; } = new(new Dictionary<MessageOutcome, int>(), 0, 0);
     public Task<DigestStats> GetDigestStatsAsync(DateTimeOffset since, DateTimeOffset reviewSince, CancellationToken ct) => Task.FromResult(Stats);
 }
@@ -79,6 +97,16 @@ public sealed class FakeSink : ICalendarSink
     public List<ReminderEvent> Created { get; } = [];
     public Exception? Fail { get; set; }
     public Func<ReminderEvent, string?>? Existing { get; set; }
+    /// <summary>What is "already in the calendar" for the duplicate check.</summary>
+    public List<ExistingEvent> CalendarEvents { get; } = [];
+    public Exception? ListFails { get; set; }
+    public List<(DateTimeOffset From, DateTimeOffset To)> Lists { get; } = [];
+
+    public Task<IReadOnlyList<ExistingEvent>> ListEventsAsync(DateTimeOffset from, DateTimeOffset to, CancellationToken ct)
+    {
+        Lists.Add((from, to));
+        return ListFails is not null ? Task.FromException<IReadOnlyList<ExistingEvent>>(ListFails) : Task.FromResult<IReadOnlyList<ExistingEvent>>([.. CalendarEvents]);
+    }
 
     public Task<CalendarWriteResult> CreateAsync(ReminderEvent evt, CancellationToken ct)
     {
@@ -133,7 +161,7 @@ public sealed class Harness : IDisposable
         Directory.CreateDirectory(_dir);
         HeartbeatPath = Path.Combine(_dir, "heartbeat");
         Clock = new MutableClock(NowUtc);
-        Extractor = new FakeExtractor(extractor ?? (_ => new ExtractionResult([Bill()], "m", "v", "{}")));
+        Extractor = new FakeExtractor(extractor ?? (_ => new ExtractionResult(Next ?? [Bill()], "m", "v", "{}")));
         Sources = sources?.ToList() ?? [];
 
         var services = new ServiceCollection();
@@ -163,6 +191,8 @@ public sealed class Harness : IDisposable
     public ServiceProvider Services { get; }
     public CycleRunner Runner => Services.GetRequiredService<CycleRunner>();
     public MailPipeline Pipeline => Services.GetRequiredService<MailPipeline>();
+    /// <summary>What the default extractor returns for the next message (null means one default bill). Set it before each run.</summary>
+    public IReadOnlyList<ExtractedItem>? Next { get; set; }
 
     public void Dispose()
     {

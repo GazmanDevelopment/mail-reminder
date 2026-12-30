@@ -10,6 +10,9 @@ public sealed class DisabledCalendarSink : ICalendarSink
 {
     public Task<CalendarWriteResult> CreateAsync(ReminderEvent evt, CancellationToken ct) =>
         throw new InvalidOperationException("No calendar account is configured, so nothing can be written.");
+
+    public Task<IReadOnlyList<ExistingEvent>> ListEventsAsync(DateTimeOffset from, DateTimeOffset to, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<ExistingEvent>>([]);
 }
 
 /// <summary>
@@ -77,6 +80,33 @@ public sealed class GraphCalendarSink(GraphClient graph, InviteesOptions invitee
         }
     }
 
+    /// <summary>
+    /// Read-only: the id and subject of the events in the default calendar between two instants. Used to notice an appointment that is already
+    /// there, whoever put it there. Cancelled events are left out. At most 50 are returned: the window is minutes wide.
+    /// </summary>
+    public async Task<IReadOnlyList<ExistingEvent>> ListEventsAsync(DateTimeOffset from, DateTimeOffset to, CancellationToken ct)
+    {
+        const string format = "yyyy-MM-dd'T'HH:mm:ss'Z'";
+        var path = $"me/calendarView?startDateTime={from.UtcDateTime.ToString(format, System.Globalization.CultureInfo.InvariantCulture)}"
+                 + $"&endDateTime={to.UtcDateTime.ToString(format, System.Globalization.CultureInfo.InvariantCulture)}&$select=id,subject,isCancelled&$top=50"
+                 + $"&$expand=singleValueExtendedProperties($filter=id eq '{ExtendedPropertyId}')";
+        using var doc = await graph.GetAsync(path, ct);
+        var events = new List<ExistingEvent>();
+        if (!doc.RootElement.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.Array) return events;
+        foreach (var e in value.EnumerateArray())
+        {
+            if (e.TryGetProperty("isCancelled", out var c) && c.ValueKind == JsonValueKind.True) continue;
+            if (e.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String && id.GetString() is { Length: > 0 } s)
+            {
+                string? key = null;
+                if (e.TryGetProperty("singleValueExtendedProperties", out var props) && props.ValueKind == JsonValueKind.Array)
+                    key = props.EnumerateArray().Select(p => p.TryGetProperty("value", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null).FirstOrDefault(v => v is not null);
+                events.Add(new ExistingEvent(s, e.TryGetProperty("subject", out var subj) && subj.ValueKind == JsonValueKind.String ? subj.GetString() ?? "" : "", key));
+            }
+        }
+        return events;
+    }
+
     /// <summary>Read-only: the id of an existing event carrying this key near this date, or null.</summary>
     public async Task<string?> FindByKeyAsync(string key, DateTime eventStartLocal, CancellationToken ct) =>
         (await FindAllByKeyAsync(key, eventStartLocal, 1, ct)).FirstOrDefault();
@@ -108,7 +138,7 @@ public sealed class GraphCalendarSink(GraphClient graph, InviteesOptions invitee
             ["end"] = new JsonObject { ["dateTime"] = evt.End.ToString(format, System.Globalization.CultureInfo.InvariantCulture), ["timeZone"] = tz },
             ["isAllDay"] = evt.IsAllDay,
             ["showAs"] = evt.ShowAs == EventShowAs.Free ? "free" : "busy",
-            ["isReminderOn"] = true,
+            ["isReminderOn"] = evt.ReminderOn,
             ["reminderMinutesBeforeStart"] = evt.ReminderMinutesBeforeStart,
             ["categories"] = new JsonArray(evt.Categories.Select(c => (JsonNode)JsonValue.Create(c)!).ToArray()),
             ["transactionId"] = evt.DedupeKey,

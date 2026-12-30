@@ -26,6 +26,17 @@ public class CycleRunnerTests
     }
 
     [Fact]
+    public async Task Every_saved_message_carries_its_sender_and_subject_for_the_web_page()
+    {
+        using var h = With(new FakeSource("acct", Msg("m1", subject: "Your bill", from: "billing@energy.example")));
+        await h.Runner.RunOnceAsync(default);
+
+        var commit = h.Store.Commits.Single();
+        (commit.SenderDomain, commit.Subject).ShouldBe(("energy.example", "Your bill"));
+        commit.SenderDisplay.ShouldNotBeNull().ShouldContain("<billing@energy.example>");
+    }
+
+    [Fact]
     public async Task Writes_to_the_calendar_only_when_dry_run_is_configured_off()
     {
         using var shadow = With(new FakeSource("acct", Msg("m1")));

@@ -245,7 +245,10 @@ Non-secret settings live in `appsettings.json` mounted read-only. Secrets are fi
     "BillReminderDaysBefore": 2,
     "BillReminderTime": "09:00",
     "AppointmentReminderMinutes": 10080,
-    "DefaultAppointmentMinutes": 30
+    "ShortNoticeReminderMinutes": [1440, 60],
+    "DefaultAppointmentMinutes": 30,
+    "DuplicateWindowMinutes": 10,
+    "CheckCalendarForDuplicates": true
   },
   "Filters": {
     "OwnAddresses": ["<all of your own addresses>"],
@@ -273,7 +276,7 @@ Non-secret settings live in `appsettings.json` mounted read-only. Secrets are fi
     "TrustedSenders": ["@mydentist.com.au", "@gpclinic.com.au"]
   },
   "Alerts": { "NtfyUrl": "https://ntfy.example", "Topic": "mail-reminder" },
-  "Retention": { "ExtractionDays": 90, "MessageLogDays": 365 }
+  "Retention": { "ExtractionDays": 90, "MessageLogDays": 365, "MessageDetailDays": 30 }
 }
 ```
 
@@ -294,7 +297,7 @@ On Linux the Data Protection key ring isn't encrypted at rest unless you configu
 
 ## Data model (SQLite)
 
-Four tables hold everything the worker needs to be restartable and idempotent. Full email bodies are never stored. The extraction table keeps the model's JSON and a short excerpt for review, purged after 90 days.
+Four tables hold everything the worker needs to be restartable and idempotent. Full email bodies are never stored. The extraction table keeps the model's JSON and a short excerpt for review, purged after 90 days. `processed_messages` also keeps a cleaned, shortened sender ("Name <address>") and subject for the web page, blanked after 30 days.
 
 ```sql
 CREATE TABLE checkpoints (
@@ -352,6 +355,16 @@ Normalise each part (lowercase, trim, collapse whitespace, strip punctuation fro
 | Appointment | `appt`, counterparty, start (local, minute precision) |
 
 A reminder email for the same invoice produces the same key and is dropped. An overdue notice with a new due date produces a new key and a new event, which is what you want. The key is also written to the event as an extended property, so a lost database can't cause duplicate events (Validation section).
+
+### Probable repeats (v0.9.0)
+
+The exact key above only catches the same wording. A booking followed by its confirmation, or a bill whose provider name is spelled a little differently, gets a different key. So an accepted item is also compared, by `DuplicateMatcher`, with what was already handled:
+
+1. **Earlier items in the same email.**
+2. **Earlier reminders in the database** (migration 5 saves `match_kind`, `match_party`, `match_at`, `match_amount` and `match_ref` with each reminder; they are never purged with the extraction rows). Only Created and Shadow reminders count; a Review row never suppresses an item. In shadow mode a shadow row counts. When live, a shadow row with no event does not: only a reminder whose event exists can suppress a write, so going live never leaves a gap.
+3. **The calendar** (live only, appointments only, `Calendar.CheckCalendarForDuplicates`): `ICalendarSink.ListEventsAsync` reads events (id and subject) in a window around the start with `calendarView`, and one whose subject has all the words of the provider name counts. A read failure is logged by type and the write goes ahead, because the write itself is idempotent.
+
+A probable repeat writes nothing and saves no reminder row. Its extraction row records `duplicate_of` (the earlier key, or `calendar`), which the web page shows as "(repeat: already handled)". An exact repeat (same key) is only labelled and follows the old path. Names match after lowercasing, dropping apostrophes and the words the, and, of, pty, ltd, limited, inc and llc, when one name's words are all in the other and the shorter is at least four characters. Appointments must start within `Calendar.DuplicateWindowMinutes` of each other (default 10, 0 to 240; kept short so back-to-back slots stay separate). Bills need the same due date and the same amount or the same reference, with nothing either email gives disagreeing; a bill where one email gives neither is not matched, since a spare event is better than a missing one. When the live calendar is checked, an event carrying this item's own key is the app's earlier write, not a repeat. The check can only suppress an event: it never touches the invite policy. No new permission is needed.
 
 ## Extraction schema and prompt
 
@@ -505,7 +518,7 @@ Extended property id format: `String {<fixed GUID for this app>} Name MailRemind
 | Time | All-day on the due date | `start` to `end`, or `start` + `DefaultAppointmentMinutes` (30) if no end; the invite policy's working-hours check uses the same value |
 | Time zone | Australia/Sydney | Australia/Sydney |
 | Show as | Free | Busy |
-| Reminder | Fires at `BillReminderTime` local, `BillReminderDaysBefore` days ahead | `AppointmentReminderMinutes` before start |
+| Reminder | Fires at `BillReminderTime` local, `BillReminderDaysBefore` days ahead | `AppointmentReminderMinutes` (1 week) before start; if the appointment is nearer than that, the longest of `ShortNoticeReminderMinutes` (1 day, 1 hour) that is still ahead, else at the start, else none if it has started |
 | Categories | `Auto-Reminder` (or review category) | Same |
 | Body | Template: counterparty, amount, reference, sender domain, received date | Template: counterparty, location, sender domain, received date |
 
@@ -634,7 +647,7 @@ How phase 3 behaves, as built:
 - **Folders.** `Folders` takes well-known names (`Inbox`, `Archive`, ...), Graph folder ids, or a path of display names such as `Inbox\Receipts` (backslash or slash). Graph itself only accepts ids, so the source looks the path up one level at a time and caches the ids. Each folder keeps its own delta link and its own backfill. A folder that cannot be found is logged as an error and skipped, and the other folders carry on.
 - **Poison messages.** A message that makes extraction fail, or that the validator, invite policy or event builder cannot handle, is recorded as an `Error` attempt and parked after 3, so one bad message never stalls the account. A rejected request from Ollama (HTTP 400, 413, 422) counts the same way, while outages (5xx, timeouts, refused connections) leave messages pending. A failure reading one attachment drops that attachment, not the message.
 - **Heartbeat.** Rewritten after every account and every message and at the end of each cycle, so a long first backfill still looks alive. The compose healthcheck waits 15 minutes before it starts judging.
-- **Retention.** Extractions are purged after `ExtractionDays`, the message log after `MessageLogDays`. Reminders (and their dedupe keys) are kept.
+- **Retention.** Extractions are purged after `ExtractionDays`, the message log after `MessageLogDays`. Reminders (and their dedupe keys) are kept. The subject and sender saved for the web page (migration 4) are blanked after `MessageDetailDays` (default 30, at most `MessageLogDays`), counted from `processed_at`; the row stays as the "already processed" marker. The web page lists only that many days.
 
 ### Phase 4: Calendar writes (no invites)
 
@@ -763,12 +776,12 @@ Why: the app cannot tag or archive mail (that needs `Mail.ReadWrite` / `gmail.mo
 
 How it behaves, as built:
 
-- **Read-only, LAN-only, off by default.** `Web.Enabled` is false unless set. The page is served by Kestrel from a small host started inside the worker (`WebUiService`), only when enabled. It lists processed messages newest first with a date range (default last 7 days), 50 per page. Routes: `GET /`, `GET` and `POST /login`, `POST /logout`; everything else is a 404. Nothing on the page can write. The reader opens the database with `Mode=ReadOnly` and `query_only`, the web assembly does not reference the Infrastructure project or SQLite, and tests enforce both.
-- **What a row shows:** received time (dd/MM/yyyy, Worker time zone), account, sender **domain**, a status, the item(s) found (counterparty, kind, amount, date; trimmed to 60 characters, control characters removed), an "Archive?" advice and an "Open email" link. It never shows a subject, a body, an excerpt or a full sender address. The advice has three values. **Safe**: Written with no items held back, or SkippedNativeInvite. **CheckFirst** ("Glance first: nothing found"): NoItems and SkippedFilter, where the model found nothing or the app never read the mail, so a missed bill is possible. **Keep**: Shadow (no event exists yet), Review, Rejected, Error, and Written with an item held back. "Items held back" is saved per message as `processed_messages.items_waiting`, because retention purges the extraction rows after 90 days while the message row lives for a year; a Written message with no saved count and no item rows counts as unknown and is kept.
-- **Sender domain.** Migration 3 adds `processed_messages.sender_domain` and `items_waiting`, filled for every outcome. Older rows show the sender as "not recorded".
+- **Read-only, LAN-only, off by default.** `Web.Enabled` is false unless set. The page is served by Kestrel from a small host started inside the worker (`WebUiService`), only when enabled. It lists processed messages newest first with a date range (default last 7 days), 50 per page. Routes: `GET /`, `GET` and `POST /login`, `POST /logout`, and `GET /favicon.ico` (one fixed icon built into the assembly as an embedded resource, served without a session, cached for a day); everything else is a 404. Nothing on the page can write. The reader opens the database with `Mode=ReadOnly` and `query_only`, the web assembly does not reference the Infrastructure project or SQLite, and tests enforce both.
+- **What a row shows:** received time (dd/MM/yyyy, Worker time zone), account, sender (**name and address**), **subject**, a status, the item(s) found (counterparty, kind, amount, date; trimmed to 60 characters, control characters removed), an "Archive?" advice and an "Open email" link. It never shows a body or an excerpt. The sender and subject are cleaned when saved (control, invisible and direction-changing characters removed, subject cut to 200, name to 60, address to 100) and blanked by retention after `Retention.MessageDetailDays`; the page lists only those days. They are never logged. Rows from before v0.9.0 show the domain or "not recorded". The advice has three values. **Safe**: Written with no items held back, or SkippedNativeInvite. **CheckFirst** ("Glance first: nothing found"): NoItems and SkippedFilter, where the model found nothing or the app never read the mail, so a missed bill is possible. **Keep**: Shadow (no event exists yet), Review, Rejected, Error, and Written with an item held back. "Items held back" is saved per message as `processed_messages.items_waiting`, because retention purges the extraction rows after 90 days while the message row lives for a year; a Written message with no saved count and no item rows counts as unknown and is kept.
+- **Sender domain, sender and subject.** Migration 4 adds `sender` and `subject`. Migration 3 added `processed_messages.sender_domain` and `items_waiting`, filled for every outcome. Older rows show the sender as "not recorded".
 - **Open email link.** Built from the account configuration and the message id with fixed hosts: Outlook `https://outlook.live.com/owa/?ItemID=<id>&exvsurl=1&viewmodel=ReadMessageItem` (personal) or `outlook.office.com` (a tenant account), Gmail API `https://mail.google.com/mail/u/<address>/#all/<id>`. IMAP has no link. Graph ids are immutable (the source asks for `IdType="ImmutableId"`), so a link keeps working after the mail is archived. The Outlook link format has not been checked against a live mailbox.
 - **Sign-in.** One passphrase (at least 12 characters) read from a file in the secrets folder (`Web.PassphraseSecret`, default `web-passphrase`), never from configuration. The app refuses to start with the page on and no usable passphrase. Compared in constant time on SHA-256 hashes. After `MaxFailures` (5) wrong ones in a row the login locks for `LockoutMinutes` (5), even against the right passphrase, and an ntfy alert says so (no addresses). Each wrong answer waits 0.4 s longer than the last, up to 3 s. The count is for the page as a whole, so someone on the network can keep the owner locked out by guessing every few minutes; that is accepted in return for not letting them guess. A guess reserves a slot before it is checked, so parallel guesses cannot exceed the limit. A session is a random 256-bit token in an `HttpOnly`, `SameSite=Strict` cookie, held in memory only (a restart signs everyone out), expiring after `SessionHours` (12), at most 20 at once.
-- **Page hardening.** HTML is built with escaping on every dynamic value, and there is no script anywhere. Responses carry a nonce-based `Content-Security-Policy` (`default-src 'none'`), `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and `Cache-Control: no-store`. Request bodies are limited to 2 KB, no server banner, "Open email" links use `rel="noopener noreferrer"`. Query values are parsed strictly: bad ones fall back to the defaults and dates are clamped to the last ten years. The page runs in the Production environment whatever `DOTNET_ENVIRONMENT` says, and an unexpected fault shows one plain line (details go to the log). A port that is already taken leaves the page off and does not stop mail processing; a missing passphrase does stop the app, by design.
+- **Page hardening.** HTML is built with escaping on every dynamic value, and there is no script anywhere. Responses carry a nonce-based `Content-Security-Policy` (`default-src 'none'`, with `img-src 'self'` for the favicon), `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and `Cache-Control: no-store`. Request bodies are limited to 2 KB, no server banner, "Open email" links use `rel="noopener noreferrer"`. Query values are parsed strictly: bad ones fall back to the defaults and dates are clamped to the days that still have a subject and sender (`Retention.MessageDetailDays`). The page runs in the Production environment whatever `DOTNET_ENVIRONMENT` says, and an unexpected fault shows one plain line (details go to the log). A port that is already taken leaves the page off and does not stop mail processing; a missing passphrase does stop the app, by design.
 - **Transport.** Plain HTTP on the home network, port 8088, published by the compose file. Never forward it from the router. For use away from home, use a VPN.
 - **Later:** filters by sender and status.
 - **Image:** the final stage is now `mcr.microsoft.com/dotnet/aspnet:10.0` (the worker links against ASP.NET Core even with the page off).

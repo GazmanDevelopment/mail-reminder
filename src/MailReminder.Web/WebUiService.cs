@@ -27,6 +27,7 @@ public static class ServiceCollectionExtensions
 public sealed class WebUiService(
     IOptions<WebOptions> web,
     IOptions<WorkerOptions> worker,
+    IOptions<RetentionOptions> retention,
     IMessageLogReader reader,
     ISecretProvider secrets,
     IAlertNotifier alerts,
@@ -75,7 +76,7 @@ public sealed class WebUiService(
                 o, new PassphraseCheck(passphrase),
                 new LoginThrottle(o.MaxFailures, TimeSpan.FromMinutes(o.LockoutMinutes), clock),
                 new SessionStore(TimeSpan.FromHours(o.SessionHours), clock),
-                reader, links, tz, clock, _log, onLockout: SendLockoutAlertAsync);
+                reader, links, tz, clock, _log, onLockout: SendLockoutAlertAsync, detailDays: retention.Value.GetEffectiveMessageDetailDays());
 
             _app = builder.Build();
             WebApp.Map(_app, services);

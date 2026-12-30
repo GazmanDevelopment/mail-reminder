@@ -33,7 +33,7 @@ public static class TestData
         "TrustedSenders": ["@dentist.example", "@gpclinic.example"]
       },
       "Alerts": { "NtfyUrl": "https://ntfy.example", "Topic": "mail-reminder" },
-      "Retention": { "ExtractionDays": 90, "MessageLogDays": 365 }
+      "Retention": { "ExtractionDays": 90, "MessageLogDays": 365, "MessageDetailDays": 30 }
     }
     """;
 
@@ -65,6 +65,11 @@ public static class TestData
 
     public static EventBuilder Builder(params (string Key, string? Value)[] overrides) =>
         Provider(overrides).GetRequiredService<EventBuilder>();
+
+    /// <summary>An event builder whose clock reads <paramref name="nowUtc"/>.</summary>
+    public static EventBuilder BuilderAt(DateTimeOffset nowUtc, params (string Key, string? Value)[] overrides) =>
+        new ServiceCollection().AddSingleton<TimeProvider>(new FakeClock(nowUtc)).AddMailReminderCore(Config(overrides))
+            .BuildServiceProvider().GetRequiredService<EventBuilder>();
 
     public const string BillBody = "Your electricity bill. Amount due: $1,234.50. Invoice INV-2027 0042. Please pay by 15/01/2027.";
 

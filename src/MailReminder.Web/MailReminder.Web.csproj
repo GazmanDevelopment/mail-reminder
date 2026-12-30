@@ -6,6 +6,10 @@
     <Using Include="MailReminder.Core" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Built into the assembly, so there is no static-file folder to serve or to get wrong. -->
+    <EmbeddedResource Include="Assets\favicon.ico" LogicalName="favicon.ico" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\MailReminder.Core\MailReminder.Core.csproj" />
   </ItemGroup>
 </Project>

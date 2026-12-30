@@ -62,6 +62,12 @@ public sealed class SqliteStateStore : IStateStore
         // 3: the sender's domain (only the domain) and how many of the message's items were held back or rejected, so the web page can show which
         // email a row is and whether it is safe to archive even after retention has purged the extraction rows. Rows from before this stay NULL.
         "ALTER TABLE processed_messages ADD COLUMN sender_domain TEXT; ALTER TABLE processed_messages ADD COLUMN items_waiting INTEGER; CREATE INDEX ix_processed_received ON processed_messages (received_at);",
+        // 4: the sender ("Name <address>") and subject, cleaned and shortened, for the web page. Retention blanks both after
+        // Retention.MessageDetailDays; the row itself stays as the "already processed" marker until MessageLogDays. Older rows stay NULL.
+        "ALTER TABLE processed_messages ADD COLUMN sender TEXT; ALTER TABLE processed_messages ADD COLUMN subject TEXT;",
+        // 5: what a later email is compared with to spot a repeat (kind, cleaned name, time, and for bills amount and reference), kept with each
+        // reminder (which is never purged), and, on each extraction, the key of the earlier reminder it repeats. Older rows stay NULL.
+        "ALTER TABLE reminders ADD COLUMN match_kind TEXT; ALTER TABLE reminders ADD COLUMN match_party TEXT; ALTER TABLE reminders ADD COLUMN match_at TEXT; ALTER TABLE reminders ADD COLUMN match_amount TEXT; ALTER TABLE reminders ADD COLUMN match_ref TEXT; ALTER TABLE extractions ADD COLUMN duplicate_of TEXT; CREATE INDEX ix_reminders_match ON reminders (match_kind, match_at);",
     ];
 
     private readonly string _connectionString;
@@ -148,13 +154,13 @@ public sealed class SqliteStateStore : IStateStore
             var e = item.Extraction;
             await using var insert = Cmd(conn,
                 """
-                INSERT INTO extractions (account_id, message_id, item_index, model, prompt_version, raw_json, source_excerpt, validation, reasons, created_at)
-                VALUES ($a, $m, $i, $model, $pv, $raw, $x, $val, $r, $t);
+                INSERT INTO extractions (account_id, message_id, item_index, model, prompt_version, raw_json, source_excerpt, validation, reasons, created_at, duplicate_of)
+                VALUES ($a, $m, $i, $model, $pv, $raw, $x, $val, $r, $t, $dup);
                 SELECT last_insert_rowid();
                 """, tx,
                 ("$a", m.AccountId), ("$m", m.MessageId), ("$i", e.ItemIndex), ("$model", e.Model), ("$pv", e.PromptVersion),
                 ("$raw", e.RawJson), ("$x", e.SourceExcerpt), ("$val", e.Validation.ToString()),
-                ("$r", JsonSerializer.Serialize(e.Reasons)), ("$t", now));
+                ("$r", JsonSerializer.Serialize(e.Reasons)), ("$t", now), ("$dup", e.DuplicateOf));
             var extractionId = Convert.ToInt64(await insert.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
 
             if (item.Reminder is { } r)
@@ -170,10 +176,11 @@ public sealed class SqliteStateStore : IStateStore
                 {
                     await using var ins = Cmd(conn,
                         """
-                        INSERT INTO reminders (dedupe_key, extraction_id, graph_event_id, status, attendees, invited, created_at, updated_at)
-                        VALUES ($k, $e, $g, $s, $att, $inv, $t, $t)
+                        INSERT INTO reminders (dedupe_key, extraction_id, graph_event_id, status, attendees, invited, created_at, updated_at, match_kind, match_party, match_at, match_amount, match_ref)
+                        VALUES ($k, $e, $g, $s, $att, $inv, $t, $t, $mk, $mp, $ma, $mam, $mr)
                         """, tx,
-                        ("$k", r.DedupeKey), ("$e", extractionId), ("$g", r.GraphEventId), ("$s", r.Status.ToString()), ("$att", attendees), ("$inv", invited), ("$t", now));
+                        ("$k", r.DedupeKey), ("$e", extractionId), ("$g", r.GraphEventId), ("$s", r.Status.ToString()), ("$att", attendees), ("$inv", invited), ("$t", now),
+                        ("$mk", r.Match?.Kind.ToString()), ("$mp", r.Match?.Party), ("$ma", r.Match?.At), ("$mam", r.Match?.Amount), ("$mr", r.Match?.Reference));
                     await ins.ExecuteNonQueryAsync(ct);
                     added++;
                 }
@@ -195,19 +202,41 @@ public sealed class SqliteStateStore : IStateStore
 
         await using var upsert = Cmd(conn,
             """
-            INSERT INTO processed_messages (account_id, message_id, received_at, outcome, attempts, last_error, processed_at, sender_domain, items_waiting)
-            VALUES ($a, $m, $rec, $o, $n, $err, $t, $dom, $wait)
+            INSERT INTO processed_messages (account_id, message_id, received_at, outcome, attempts, last_error, processed_at, sender_domain, items_waiting, sender, subject)
+            VALUES ($a, $m, $rec, $o, $n, $err, $t, $dom, $wait, $snd, $subj)
             ON CONFLICT(account_id, message_id) DO UPDATE SET
               outcome = excluded.outcome, attempts = excluded.attempts, last_error = excluded.last_error, processed_at = excluded.processed_at,
-              sender_domain = COALESCE(excluded.sender_domain, sender_domain), items_waiting = excluded.items_waiting
+              sender_domain = COALESCE(excluded.sender_domain, sender_domain), items_waiting = excluded.items_waiting,
+              sender = COALESCE(excluded.sender, sender), subject = COALESCE(excluded.subject, subject)
             """, tx,
             ("$a", m.AccountId), ("$m", m.MessageId), ("$rec", commit.ReceivedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)),
-            ("$o", m.Outcome.ToString()), ("$n", m.Attempts), ("$err", m.LastError), ("$t", now), ("$dom", commit.SenderDomain),
+            ("$o", m.Outcome.ToString()), ("$n", m.Attempts), ("$err", m.LastError), ("$t", now), ("$dom", commit.SenderDomain), ("$snd", commit.SenderDisplay), ("$subj", commit.Subject),
             ("$wait", commit.Items.Count(i => i.Extraction.Validation != ValidationStatus.Accepted)));
         await upsert.ExecuteNonQueryAsync(ct);
 
         await tx.CommitAsync(ct);
         return new CommitResult(added, duplicates);
+    }
+
+    public async Task<IReadOnlyList<ReminderMatchRecord>> GetReminderCandidatesAsync(ItemKind kind, string atFrom, string atTo, CancellationToken ct)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = Cmd(conn,
+            """
+            SELECT dedupe_key, status, graph_event_id, match_party, match_at, match_amount, match_ref
+            FROM reminders
+            WHERE match_kind = $k AND match_at >= $f AND match_at <= $t AND status IN ('Created', 'Shadow')
+            ORDER BY match_at LIMIT 200
+            """, ("$k", kind.ToString()), ("$f", atFrom), ("$t", atTo));
+        var found = new List<ReminderMatchRecord>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            if (r.IsDBNull(3) || r.IsDBNull(4) || !Enum.TryParse<ReminderStatus>(r.GetString(1), out var status)) continue;
+            found.Add(new ReminderMatchRecord(r.GetString(0), status, r.IsDBNull(2) ? null : r.GetString(2),
+                new ItemMatch(kind, r.GetString(3), r.GetString(4), r.IsDBNull(5) ? null : r.GetString(5), r.IsDBNull(6) ? null : r.GetString(6))));
+        }
+        return found;
     }
 
     public async Task<ReminderRecord?> GetReminderAsync(string dedupeKey, CancellationToken ct)
@@ -220,7 +249,7 @@ public sealed class SqliteStateStore : IStateStore
             : null;
     }
 
-    public async Task<int> PurgeAsync(DateTimeOffset now, int extractionDays, int messageLogDays, CancellationToken ct)
+    public async Task<int> PurgeAsync(DateTimeOffset now, int extractionDays, int messageLogDays, int messageDetailDays, CancellationToken ct)
     {
         await using var conn = await OpenAsync(ct);
         await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
@@ -228,6 +257,10 @@ public sealed class SqliteStateStore : IStateStore
         await using (var c = Cmd(conn, "DELETE FROM extractions WHERE created_at < $c", tx, ("$c", Iso(now.AddDays(-extractionDays)))))
             total += await c.ExecuteNonQueryAsync(ct);
         await using (var c = Cmd(conn, "DELETE FROM processed_messages WHERE processed_at < $c", tx, ("$c", Iso(now.AddDays(-messageLogDays)))))
+            total += await c.ExecuteNonQueryAsync(ct);
+        // Blank the text, keep the row. Done after the delete above, so rows about to go are not updated first.
+        await using (var c = Cmd(conn, "UPDATE processed_messages SET sender = NULL, subject = NULL WHERE processed_at < $c AND (sender IS NOT NULL OR subject IS NOT NULL)", tx,
+                         ("$c", Iso(now.AddDays(-messageDetailDays)))))
             total += await c.ExecuteNonQueryAsync(ct);
         await tx.CommitAsync(ct);
         return total;

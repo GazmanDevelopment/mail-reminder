@@ -146,7 +146,7 @@ public sealed class CycleRunner(
                 _transientStreak[streakKey] = streak;
                 if (streak <= TransientFailuresBeforeAttempts) throw;   // looks like an outage: stop, keep everything pending
                 log.LogWarning("Message {Account}/{Id}: the calendar has refused it {Streak} cycles in a row, counting an attempt", mail.AccountId, Ids.Short(mail.MessageId), streak);
-                commit = new MessageCommit(new ProcessedMessage(mail.AccountId, mail.MessageId, MessageOutcome.Error, (existing?.Attempts ?? 0) + 1, nameof(CalendarWriteException)), mail.ReceivedAt, [], SenderDomains.Of(mail.FromAddress));
+                commit = new MessageCommit(new ProcessedMessage(mail.AccountId, mail.MessageId, MessageOutcome.Error, (existing?.Attempts ?? 0) + 1, nameof(CalendarWriteException)), mail.ReceivedAt, []).WithDetailsFrom(mail);
             }
             await store.CommitMessageAsync(commit, ct);
             processed++;
@@ -181,7 +181,7 @@ public sealed class CycleRunner(
     {
         try
         {
-            var n = await store.PurgeAsync(clock.GetUtcNow(), retention.Value.ExtractionDays, retention.Value.MessageLogDays, ct);
+            var n = await store.PurgeAsync(clock.GetUtcNow(), retention.Value.ExtractionDays, retention.Value.MessageLogDays, retention.Value.GetEffectiveMessageDetailDays(), ct);
             if (n > 0) log.LogInformation("Retention removed {Rows} old rows", n);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
