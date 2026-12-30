@@ -205,7 +205,7 @@ public sealed class GraphMailSource : IMailSource, IReplayableSource
             ? r : _clock.GetUtcNow();
 
         return new MailItem(AccountId, "graph", id, received, address, string.IsNullOrWhiteSpace(name) ? null : name,
-            Str(item, "subject") ?? "", text, attachments, hasCalendar, await SenderAuthenticatedAsync(id, ct));
+            Str(item, "subject") ?? "", text, attachments, hasCalendar, await SenderAuthenticatedAsync(id, address, ct));
     }
 
     /// <summary>Returns true when an attachment shows the message is a calendar invite. PDF text is added to <paramref name="into"/>.</summary>
@@ -252,7 +252,7 @@ public sealed class GraphMailSource : IMailSource, IReplayableSource
     }
 
     /// <summary>The SPF/DKIM/DMARC verdict from the message headers: true passed, false failed, null unknown.</summary>
-    private async Task<bool?> SenderAuthenticatedAsync(string messageId, CancellationToken ct)
+    private async Task<bool?> SenderAuthenticatedAsync(string messageId, string? fromAddress, CancellationToken ct)
     {
         try
         {
@@ -261,7 +261,7 @@ public sealed class GraphMailSource : IMailSource, IReplayableSource
             var values = headers.EnumerateArray()
                 .Where(h => string.Equals(Str(h, "name"), "Authentication-Results", StringComparison.OrdinalIgnoreCase))
                 .Select(h => Str(h, "value") ?? "").ToList();
-            return AuthenticationResults.FromTopmost(values, _trustedAuthservId);   // headers arrive in message order, newest first
+            return AuthenticationResults.FromTopmost(values, _trustedAuthservId, fromAddress);   // headers arrive in message order, newest first
         }
         catch (GraphException)
         {

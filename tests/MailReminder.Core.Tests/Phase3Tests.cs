@@ -116,6 +116,41 @@ public class AuthenticationResultsTests
         AuthenticationResults.FromTopmost([header], "mx.google.com").ShouldBe(expected);
 
     [Fact] public void No_headers_means_unknown() => AuthenticationResults.Parse([]).ShouldBeNull();
+
+    // ---- text the sender controls inside the receiving server's own header ----
+
+    [Theory]
+    // envelope sender whose local part spells out a pass; the real verdict (a fail) comes later in the same header
+    [InlineData("mx.google.com; spf=fail smtp.mailfrom=a.dmarc=pass@attacker.example; dmarc=fail (p=REJECT) header.from=energy.example", false)]
+    // the same text repeated in the server's comment
+    [InlineData("mx.google.com; spf=fail (google.com: domain of a.dmarc=pass@attacker.example does not designate) smtp.mailfrom=x@attacker.example; dmarc=fail header.from=energy.example", false)]
+    // in a DKIM domain and selector
+    [InlineData("mx.google.com; dkim=pass header.d=attacker.example header.s=x.dmarc=pass; dmarc=fail header.from=energy.example", false)]
+    // a real fail that is not a pass or a fail at all (none): the planted text still earns nothing
+    [InlineData("mx.google.com; spf=pass smtp.mailfrom=a.dmarc=pass@attacker.example; dmarc=none header.from=energy.example", null)]
+    [InlineData("mx.google.com; spf=pass smtp.mailfrom=a.dmarc=pass@attacker.example", null)]
+    // a quoted local part that contains a separator and a pass
+    [InlineData("mx.google.com; spf=pass smtp.mailfrom=\"a;dmarc=pass\"@attacker.example; dmarc=fail header.from=energy.example", false)]
+    [InlineData("mx.google.com; spf=pass smtp.mailfrom=\"a;dmarc=pass\"@attacker.example", null)]
+    // an unclosed comment swallows the rest: unknown, never a pass
+    [InlineData("mx.google.com; spf=pass (open comment dmarc=pass; dmarc=pass header.from=energy.example", null)]
+    public void Text_planted_by_the_sender_never_becomes_a_pass(string header, bool? expected) =>
+        AuthenticationResults.FromTopmost([header], "mx.google.com", "billing@energy.example").ShouldBe(expected);
+
+    [Theory]
+    [InlineData("mx.google.com; dmarc=pass header.from=energy.example", true)]
+    [InlineData("mx.google.com; dmarc=pass (p=NONE sp=NONE dis=NONE) header.from=Energy.Example", true)]
+    [InlineData("mx.google.com; dmarc=pass header.from=other.example", null)]         // passed for a different domain
+    [InlineData("mx.google.com; dmarc=pass header.from=sub.energy.example", null)]    // exact domain only
+    [InlineData("mx.google.com; dmarc=pass", null)]                                     // not tied to any From domain
+    public void A_pass_counts_only_for_the_domain_the_sender_is_from(string header, bool? expected) =>
+        AuthenticationResults.FromTopmost([header], "mx.google.com", "billing@energy.example").ShouldBe(expected);
+
+    [Fact] public void Two_dmarc_items_must_all_pass() =>
+        AuthenticationResults.FromTopmost(["mx.google.com; dmarc=pass header.from=energy.example; dmarc=fail header.from=energy.example"], null, "a@energy.example").ShouldBe(false);
+
+    [Fact] public void Without_a_from_address_the_pass_is_not_tied_to_a_domain() =>
+        AuthenticationResults.FromTopmost(["mx.google.com; dmarc=pass"], "mx.google.com").ShouldBe(true);
 }
 
 public class HeartbeatTests

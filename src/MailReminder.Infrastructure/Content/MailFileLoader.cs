@@ -69,7 +69,7 @@ public static class MailFileLoader
             ? (bool?)null
             : AuthenticationResults.FromTopmost(
                 message.Headers.Where(h => h.Field.Equals("Authentication-Results", StringComparison.OrdinalIgnoreCase)).Select(h => h.Value),
-                trustedAuthservId);
+                trustedAuthservId, from?.Address);
         return new MailItem(accountId, sourceKind, messageId, received,
             from?.Address ?? "", string.IsNullOrWhiteSpace(from?.Name) ? null : from!.Name,
             message.Subject ?? "", text ?? "", attachments, hasCalendar, auth);

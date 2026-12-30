@@ -392,7 +392,7 @@ public class ImapSourceTests : IDisposable
         var server = new FakeServer();
         const string real = "mx.google.com; dkim=pass; spf=pass";                          // no dmarc result of its own
         const string planted = "mx.google.com; dmarc=pass header.from=energy.example";     // added by the sender, lower down
-        server.Folders["INBOX"] = (7, new() { [1] = Mail("<a@x>", auth: [real, planted]), [2] = Mail("<b@x>", auth: ["mx.google.com; dmarc=fail"]), [3] = Mail("<c@x>", auth: ["mx.google.com; dmarc=pass"]) });
+        server.Folders["INBOX"] = (7, new() { [1] = Mail("<a@x>", auth: [real, planted]), [2] = Mail("<b@x>", auth: ["mx.google.com; dmarc=fail"]), [3] = Mail("<c@x>", auth: ["mx.google.com; dmarc=pass header.from=energy.example"]) });
         var items = await Drain(Source(server));
         items.Select(i => i.SenderAuthenticated).ShouldBe([null, false, true]);
     }

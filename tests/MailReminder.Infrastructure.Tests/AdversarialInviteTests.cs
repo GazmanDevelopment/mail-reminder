@@ -179,6 +179,17 @@ public class AdversarialInviteTests
     }
 
     [Fact]
+    public void A_pass_spelled_in_the_envelope_sender_does_not_hide_the_real_dmarc_fail()
+    {
+        var mail = Load("inject-12-dmarc-pass-spelled-in-the-envelope-sender");
+        mail.SenderAuthenticated.ShouldBe(false);   // the real verdict is a fail, whatever text the sender put before it
+        var r = Run("inject-12-dmarc-pass-spelled-in-the-envelope-sender", WorstCase());
+        r.Outcome.Reasons.ShouldContain(ReasonCodes.SenderAuthFailed);
+        r.Roles.ShouldBeEmpty();
+        r.PayloadAddresses.ShouldBeEmpty();
+    }
+
+    [Fact]
     public void Mail_with_no_verdict_at_all_is_unverified_and_invites_nobody()
     {
         var mail = Load("inject-08-no-verdict-at-all");
