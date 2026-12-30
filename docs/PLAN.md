@@ -227,7 +227,8 @@ Non-secret settings live in `appsettings.json` mounted read-only. Secrets are fi
     "Temperature": 0,
     "Timeout": "00:02:00",
     "MaxInputChars": 48000,
-    "MaxConcurrency": 1
+    "YieldToOtherModels": false,
+    "YieldMaxCycles": 6
   },
   "Accounts": {
     "Microsoft": [
@@ -475,7 +476,7 @@ Sizes and context figures come from [vdf.ai's 16 GB VRAM comparison](https://vdf
 Ollama loads a model on demand, picked by the `model` field of each request, so no separate load step is needed. The worker names the configured tag on every call, and whatever else is loaded gets swapped out if VRAM is short. What the worker does need to handle:
 
 1. **Start-up check**: call `GET /api/tags` and stop with a clear error if the configured tag isn't installed. A typo in the tag must not look like an Ollama outage.
-2. **Cold loads**: loading 10 to 13 GB from disk can take tens of seconds. Warm it at the start of each cycle with a request that has no messages (Ollama treats that as a load), wait up to `LoadTimeout`, then apply the shorter per-email `Timeout`. Only warm it when the pre-filter has passed at least one message, so an empty cycle doesn't evict models your other apps are using.
+2. **Cold loads**: loading 10 to 13 GB from disk can take tens of seconds. Warm it at the start of each cycle with a request that has no messages (Ollama treats that as a load), wait up to `LoadTimeout`, then apply the shorter per-email `Timeout`. Only warm it when the pre-filter has passed at least one message, so an empty cycle doesn't evict models your other apps are using. Optionally (`YieldToOtherModels`, off by default), ask `GET /api/ps` first. If another model is loaded and ours is not, skip the cycle (mail stays pending; this is not an outage and raises no alert) and look again next cycle. After `YieldMaxCycles` held-back cycles in a row (default 6, `0` = never) load anyway. `/api/ps` shows what is loaded, not whether it is busy, and any failure of the check means carry on and warm as normal. Counts are kept in memory and reported in the daily digest.
 3. **keep\_alive**: send `keep_alive` from config (`30m`) on every request so the model stays loaded across a busy cycle, then unloads. Set it to `0` if the GPU is needed for other models between cycles.
 4. **Thinking off**: send `think: false` on every `/api/chat` call, and reject any response that still contains thinking content. Gemma 4 12B is documented as sometimes producing empty "ghost" thought channels even with thinking off, so the parser should ignore an empty thinking block but fail on a non-empty one.
 5. **Context**: `NumCtx` is 16,384 with `MaxInputChars` at 48,000 (about 12,000 tokens). Gemma 4 12B at Q8 has room for much more, but longer contexts are slower, so raise them only if the corpus shows truncation. Confirm with `ollama ps` that the model sits 100% on the GPU.

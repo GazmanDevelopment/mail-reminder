@@ -19,7 +19,7 @@ public static class TestData
     public const string SampleConfigJson = """
     {
       "Worker": { "PollInterval": "00:10:00", "DryRun": true, "TimeZone": "Australia/Sydney", "BackfillDays": 14, "MaxMessagesPerCycle": 200, "HeartbeatPath": "/data/heartbeat" },
-      "Ollama": { "BaseUrl": "http://ollama.example:11434", "Model": "test-model:latest", "KeepAlive": "30m", "LoadTimeout": "00:05:00", "Think": false, "NumCtx": 8192, "Temperature": 0, "Timeout": "00:02:00", "MaxInputChars": 24000, "MaxConcurrency": 1 },
+      "Ollama": { "BaseUrl": "http://ollama.example:11434", "Model": "test-model:latest", "KeepAlive": "30m", "LoadTimeout": "00:05:00", "Think": false, "NumCtx": 8192, "Temperature": 0, "Timeout": "00:02:00", "MaxInputChars": 24000 },
       "Accounts": {
         "Microsoft": [ { "Id": "ms-personal", "ClientId": "00000000-0000-0000-0000-000000000000", "Folders": ["Inbox"] } ],
         "Gmail": [ { "Id": "gmail-1", "Address": "me@example.com", "Mode": "Api", "Labels": ["INBOX"] }, { "Id": "gmail-2", "Address": "other@example.com", "Mode": "Imap", "Folders": ["INBOX"] } ]

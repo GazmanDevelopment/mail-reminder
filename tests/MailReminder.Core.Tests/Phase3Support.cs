@@ -78,6 +78,13 @@ public sealed class FakeModelHost : IModelHost
     public Exception? WarmFails { get; set; }
     public Exception? EnsureFails { get; set; }
     public int Ensures { get; private set; }
+    public Exception? YieldFails { get; set; }
+    public int Yields { get; private set; }
+    public Task YieldIfBusyAsync(CancellationToken ct)
+    {
+        Yields++;
+        return YieldFails is null ? Task.CompletedTask : Task.FromException(YieldFails);
+    }
     public Task EnsureModelInstalledAsync(CancellationToken ct)
     {
         Ensures++;

@@ -2,7 +2,7 @@
 
 This page takes you from an empty TrueNAS box to a worker polling your mailbox in shadow mode, and then through the later steps: calendar writes (section 8), invites (section 8), Gmail accounts, OCR for scanned PDFs, the daily digest and JSON logs. The worker reads mail and records what it would do. While `Worker.DryRun` is `true` (the default) it writes nothing to any calendar, and no invite goes out until you switch a role on.
 
-**Already running an earlier version (v0.3.0 was the shadow-mode build)?** Skip to section 9a (from v0.3.0), 9b (from v0.7.1), 9c (from v0.8.0), 9d (from v0.8.1), 9e (from v0.8.2), 9f (from v0.9.0), 9g (from v0.10.0) or 9h (from v0.11.0). They list exactly what changed and what to do. This page was first written for v0.3.0 and has been brought up to v0.12.0.
+**Already running an earlier version (v0.3.0 was the shadow-mode build)?** Skip to section 9a (from v0.3.0), 9b (from v0.7.1), 9c (from v0.8.0), 9d (from v0.8.1), 9e (from v0.8.2), 9f (from v0.9.0), 9g (from v0.10.0), 9h (from v0.11.0) or 9i (from v0.12.0). They list exactly what changed and what to do. This page was first written for v0.3.0 and has been brought up to v0.13.0.
 
 What was tested: the same Dockerfile and compose settings (non-root user 568, read-only root filesystem, all capabilities dropped) were run on Docker Desktop for the shadow-mode build, including sign-in, restarts and a mid-cycle kill. The OCR tools added in v0.7.0 (Tesseract and `pdftoppm`) have **not** been run yet: the unit tests use stand-ins for them. Section 6 has a short check that proves they work in your container. The TrueNAS-specific parts below (menu names, app naming) were written from documentation, not from a TrueNAS box, so treat the UI labels as a guide. They change between TrueNAS versions.
 
@@ -17,7 +17,7 @@ What was tested: the same Dockerfile and compose settings (non-root user 568, re
   ```
 
   The reply should list `gemma4:12b-it-q8_0` (or whichever tag you configure). On the Ollama host, `OLLAMA_HOST=0.0.0.0` makes it listen on the LAN, and its firewall should allow the LAN only.
-- [ ] A release tag exists in Git (this page uses `v0.12.0`). You build from a tag, never from `main`.
+- [ ] A release tag exists in Git (this page uses `v0.13.0`). You build from a tag, never from `main`.
 - [ ] You know your pool name. The examples use `tank`. Change the paths if yours differs.
 
 ## 1. Create the dataset
@@ -54,7 +54,9 @@ Create `/mnt/tank/apps/mail-reminder/config/appsettings.json`, for example with 
   "Worker": { "DryRun": true },
   "Ollama": {
     "BaseUrl": "http://<ollama-host>:11434",
-    "Model": "gemma4:12b-it-q8_0"
+    "Model": "gemma4:12b-it-q8_0",
+    "YieldToOtherModels": false,
+    "YieldMaxCycles": 6
   },
   "Accounts": {
     "Microsoft": [
@@ -119,6 +121,13 @@ Notes:
 
 Optional phone alerts: set `NtfyUrl` and `Topic`, and if your ntfy server needs a token, save it as `secrets/ntfy-token.txt` (`sudo chmod 600`). Without ntfy, alerts only appear in the log. [NTFY-SETUP.md](NTFY-SETUP.md) walks through it step by step, using the free public ntfy.sh service or your own server on the NAS (no subscription either way).
 
+**Sharing Ollama with other apps.** Off by default (`YieldToOtherModels` is `false`): the app loads its model whenever it has mail to read, and Ollama swaps out whatever else was loaded if the graphics card is short of memory. If other apps (a chat page, say) use a *different* model on the same Ollama and one of them keeps getting its model evicted, set `"YieldToOtherModels": true` under `Ollama`. Before loading its model the app then asks Ollama what is loaded (`GET /api/ps`). If another model is loaded and ours is not, that cycle is skipped and the mail stays pending, then it looks again 10 minutes later. After `YieldMaxCycles` skipped cycles in a row (default 6, about an hour) it loads its model anyway, so mail is never held up for ever. `0` means never load while another model is there. Things to know:
+- It can only see what is **loaded**, not whether that model is busy right now. A chat model that finished an hour ago still counts until Ollama's own keep-alive unloads it (5 minutes by default, and the cap above covers the case where it never unloads).
+- Leave it off if your card can hold both models at once: it would only add delay.
+- A skipped cycle is not an outage. No "Ollama unavailable" alert is sent and nothing is parked. The daily digest says how many cycles were held back and how many times the model was loaded anyway. These counts live in memory, so a restart starts them again.
+- If Ollama does not answer the check (or is an older version without it), the app carries on and loads the model as if the option were off.
+- The `test-extract` command always loads the model, so trying an email by hand is never held back.
+
 **Appointment length and reminder.** Appointments get a reminder 1 week before they start, and an appointment with a start time but no end time lasts 30 minutes. These are settings in the `Calendar` section and need no entry unless you want a different value (the example above shows them). `AppointmentReminderMinutes` is minutes before the start (1440 is one day, 10080 is one week) and can be 0 to 40320 (4 weeks; Microsoft publishes no limit, so that cap is ours). `DefaultAppointmentMinutes` can be 1 to 1440. `ShortNoticeReminderMinutes` is the list of shorter reminders to fall back on (default `[1440, 60]`): if an appointment is less than a week away when its email is processed, the app uses the longest of these that is still ahead, so an appointment three days away gets a reminder one day before, and one later today gets a reminder an hour before. If even the shortest has passed but the appointment has not started, the reminder is at the start, and an appointment that has already started gets no reminder. Entries that are not shorter than `AppointmentReminderMinutes` are ignored, and a list you write replaces the default rather than adding to it. A value outside its range stops the app at start-up with a message in the log. The work-invite check (does the appointment fall in working hours?) uses the same default length. Bills are not affected: they use `BillReminderDaysBefore` and `BillReminderTime`. Events already in your calendar keep the length and reminder they were created with. If your settings file on the NAS sets `AppointmentReminderMinutes` itself (for example `1440` from an older copy), that value wins over the new default, so change or remove it. `calendar-selftest --commit` (section 8) creates its test event with your configured reminder and checks that the calendar kept it.
 
 **Daily digest.** Once a day, from `DigestTime` (07:30 Sydney time) on the first cycle after it, the app sends one short message to the same ntfy topic: how many messages it handled in the last 24 hours by outcome, how many review items are waiting (from the last 14 days), how many were parked after repeated failures, and any account that has not had a successful poll for over an hour or whose latest poll failed (it comes at high priority when there is one). It holds counts and your account ids from the config, nothing from any email. It is sent once per day even if the app restarts. Set `DigestEnabled` to `false` to turn it off. With no ntfy URL the digest is written to the log instead. `StaleAfterMinutes` (default 60) and `ReviewWindowDays` (default 14) change what counts as stale and as waiting.
@@ -143,7 +152,7 @@ Works if the NAS can fetch the repository without credentials, which means a pub
 
 ```
 build:
-  context: https://github.com/<your-github-user>/mail-reminder.git#v0.12.0
+  context: https://github.com/<your-github-user>/mail-reminder.git#v0.13.0
   dockerfile: deploy/Dockerfile
 ```
 
@@ -155,8 +164,8 @@ For a private repository, use a read-only credential made for this one job: a **
 
 ```
 cd /mnt/tank/apps/mail-reminder
-sudo git clone --branch v0.12.0 --depth 1 https://github.com/<your-github-user>/mail-reminder.git src
-sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.12.0 src
+sudo git clone --branch v0.13.0 --depth 1 https://github.com/<your-github-user>/mail-reminder.git src
+sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.13.0 src
 ```
 
 If you cloned with a token in the URL, remove it from the stored remote straight away:
@@ -176,7 +185,7 @@ The first build downloads the .NET images and, since v0.7.0, installs Tesseract 
    ```yaml
    services:
      mail-reminder:
-       image: mail-reminder:0.12.0
+       image: mail-reminder:0.13.0
        container_name: mail-reminder
        restart: unless-stopped
        user: "568:568"
@@ -405,7 +414,7 @@ An unknown DMARC result gives at most a "Suggested: invite ..." note in the even
 ## 9. Upgrading and rolling back
 
 1. Take a ZFS snapshot of `tank/apps/mail-reminder`. Database changes are forward-only.
-2. Option B: `git -C src fetch --tags`, `git -C src checkout <new tag>`, then build with a new tag, for example `-t mail-reminder:0.12.0`. Option A: change the tag in the `context:` line.
+2. Option B: `git -C src fetch --tags`, `git -C src checkout <new tag>`, then build with a new tag, for example `-t mail-reminder:0.13.0`. Option A: change the tag in the `context:` line.
 3. Edit the app's YAML: change the `image:` tag (and the build `context:` tag for Option A), then save to redeploy.
 4. Roll back by pointing the YAML at the previous tag. If the new version changed the database, roll back from the snapshot instead. The database is upgraded when the new version starts, so a rollback across versions should restore the snapshot rather than just point at the old image.
 
@@ -445,8 +454,8 @@ What changed since v0.3.0, in one list:
 v0.8.0 adds the optional processed-mail web page (section 7a). Nothing switches on by itself: after the upgrade the app behaves exactly as before and nothing listens on port 8088.
 
 1. **Snapshot** `tank/apps/mail-reminder`.
-2. **Build `v0.12.0`** (Option B: `fetch --tags`, `checkout v0.12.0`, then `sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.12.0 src` from `/mnt/tank/apps/mail-reminder`). The image is now based on Microsoft's ASP.NET Core image (a little bigger than before), so the first build pulls it and needs internet. This is required even if you never use the page.
-3. **Edit the app's YAML:** change `image:` to `mail-reminder:0.12.0` (and the build `context:` tag for Option A), and add under the service:
+2. **Build `v0.13.0`** (Option B: `fetch --tags`, `checkout v0.13.0`, then `sudo docker build -f src/deploy/Dockerfile -t mail-reminder:0.13.0 src` from `/mnt/tank/apps/mail-reminder`). The image is now based on Microsoft's ASP.NET Core image (a little bigger than before), so the first build pulls it and needs internet. This is required even if you never use the page.
+3. **Edit the app's YAML:** change `image:` to `mail-reminder:0.13.0` (and the build `context:` tag for Option A), and add under the service:
 
    ```yaml
    ports:
@@ -460,7 +469,7 @@ v0.8.0 adds the optional processed-mail web page (section 7a). Nothing switches 
 
 v0.8.1 changes two defaults and adds two settings (see "Appointment length and reminder" in section 2). Appointments with a start but no end time now last 30 minutes (was 60), and appointment reminders fire 1 week before (was 1 day).
 
-1. **Snapshot** `tank/apps/mail-reminder`, then build the newest tag (`v0.12.0` or later) and change the YAML `image:` (and the Option A `context:` tag) as in 9b. No other YAML change.
+1. **Snapshot** `tank/apps/mail-reminder`, then build the newest tag (`v0.13.0` or later) and change the YAML `image:` (and the Option A `context:` tag) as in 9b. No other YAML change.
 2. **Settings file:** if it sets `AppointmentReminderMinutes` itself (for example `1440`), that value still wins. Remove it to get the new one-week default.
 3. **Database:** unchanged.
 4. **Check the log** for one clean `Cycle done`. Events already in the calendar keep their old length and reminder.
@@ -508,6 +517,15 @@ v0.12.0 explains invites. The Spouse column can read **Suggested: sender not ver
 2. **Settings file:** nothing is required. To let a flag in mail you send to yourself work, add your exact address, for example `"AuthExemptSenders": ["you@yourdomain.example"]` under `Invitees` (a domain is refused, and the address must also be trusted). Read the risk note in section 2 first.
 3. **Database:** one small column is added automatically on the first start. Reminders made before the upgrade have no saved reason, so only new emails show "Suggested".
 4. **Check the log** for one clean `Cycle done`, then reload the page.
+
+### 9i. Upgrading from v0.12.0 to v0.13.0
+
+v0.13.0 can share Ollama politely. A new optional setting, `Ollama.YieldToOtherModels` (off by default), makes the app wait while another model is loaded instead of pushing it out (see "Sharing Ollama with other apps" in section 2).
+
+1. **Snapshot** `tank/apps/mail-reminder`, then build `v0.13.0` and change the YAML `image:` (and the Option A `context:` tag) as in 9b. No other YAML change.
+2. **Settings file:** nothing is required, and with no change the app behaves exactly as before. To turn the new behaviour on, add `"YieldToOtherModels": true` under `Ollama` (and optionally `"YieldMaxCycles": 6`). The old `MaxConcurrency` setting was removed because it did nothing (the app has always sent one request at a time). If your file still has it, the app ignores it, and you can delete the line.
+3. **Database:** no change.
+4. **Check the log** for one clean `Cycle done`. With the option on, a skipped cycle logs `Held back: ...` and `Cycle done ... held back`.
 
 ## 10. Backup
 

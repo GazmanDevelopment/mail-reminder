@@ -13,6 +13,12 @@ public sealed class ModelNotInstalledException(string model, IReadOnlyList<strin
 /// <summary>The extractor (Ollama) is unreachable or timed out. Messages stay pending and are retried next cycle.</summary>
 public class ExtractorUnavailableException(string message, Exception? inner = null) : Exception(message, inner);
 
+/// <summary>
+/// The worker chose to wait because another model is loaded in Ollama (Ollama.YieldToOtherModels). Not an outage: the cycle stops, mail stays
+/// pending and nothing is lost, but it does not count towards the "Ollama unavailable" alert.
+/// </summary>
+public sealed class ModelHeldBackException(string message) : ExtractorUnavailableException(message);
+
 /// <summary>The extractor answered, but not with usable output (even after its own retry). The message is marked Error.</summary>
 public class ExtractionFailedException(string message, Exception? inner = null) : Exception(message, inner);
 

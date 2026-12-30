@@ -57,7 +57,8 @@ public sealed class DailyDigest(
     IOptions<AlertsOptions> alerts,
     IOptions<WorkerOptions> worker,
     TimeProvider clock,
-    ILogger<DailyDigest> log)
+    ILogger<DailyDigest> log,
+    ModelBackoff? backoff = null)
 {
     /// <summary>The checkpoint row holding the local date of the last digest, so a restart never sends a second one.</summary>
     public const string MarkerKey = "digest:daily";
@@ -81,7 +82,7 @@ public sealed class DailyDigest(
             var stats = await store.GetDigestStatsAsync(now.AddHours(-24), now.AddDays(-o.ReviewWindowDays), ct);
             var stale = polls.Stale(sources.Select(s => s.AccountId), TimeSpan.FromMinutes(o.StaleAfterMinutes));
             var title = $"Mail reminder digest {local.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)}";
-            await notifier.SendAsync(title, Compose(stats, stale, o, worker.Value.DryRun), stale.Count > 0 ? AlertPriority.High : AlertPriority.Default, ct);
+            await notifier.SendAsync(title, Compose(stats, stale, o, worker.Value.DryRun, backoff?.Since(now.AddHours(-24)) ?? (0, 0)), stale.Count > 0 ? AlertPriority.High : AlertPriority.Default, ct);
             await store.SetCheckpointAsync(MarkerKey, new Checkpoint("digest", today), ct);
             log.LogInformation("Daily digest sent for {Date}", today);
             return true;
@@ -93,7 +94,7 @@ public sealed class DailyDigest(
         }
     }
 
-    public static string Compose(DigestStats stats, IReadOnlyList<StaleAccount> stale, AlertsOptions o, bool dryRun)
+    public static string Compose(DigestStats stats, IReadOnlyList<StaleAccount> stale, AlertsOptions o, bool dryRun, (int HeldBack, int Forced) ollama = default)
     {
         var sb = new StringBuilder();
         var total = stats.Outcomes.Values.Sum();
@@ -113,6 +114,8 @@ public sealed class DailyDigest(
                 sb.Append("  ").Append(s.AccountId).Append(": ")
                   .AppendLine((s.SinceStart ? $"no successful poll since the app started {Describe(s.Age)} ago" : $"last success {Describe(s.Age)} ago") + (s.Failing ? ", failing now" : ""));
         }
+        if (ollama.HeldBack > 0 || ollama.Forced > 0)
+            sb.AppendLine($"Ollama was busy with another model: {ollama.HeldBack} {(ollama.HeldBack == 1 ? "cycle" : "cycles")} held back, our model loaded anyway {ollama.Forced} {(ollama.Forced == 1 ? "time" : "times")} (counted since the app started)");
         sb.Append(dryRun ? "Mode: shadow, no calendar writes" : "Mode: live");
         return sb.ToString().Replace("\r\n", "\n");   // the same text on every platform
     }

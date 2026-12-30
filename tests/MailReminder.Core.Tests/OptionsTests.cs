@@ -61,7 +61,7 @@ public class OptionsTests
         var w = new WorkerOptions();
         (w.TimeZone, w.BackfillDays, w.MaxMessagesPerCycle).ShouldBe(("Australia/Sydney", 14, 200));
         var o = new OllamaOptions();
-        (o.Think, o.NumCtx, o.Temperature, o.MaxInputChars, o.MaxConcurrency).ShouldBe((false, 8192, 0d, 24000, 1));
+        (o.Think, o.NumCtx, o.Temperature, o.MaxInputChars, o.YieldToOtherModels, o.YieldMaxCycles).ShouldBe((false, 8192, 0d, 24000, false, 6));
     }
 
     [Theory]
@@ -82,7 +82,8 @@ public class OptionsTests
     [InlineData("Ollama:BaseUrl", "ftp://ollama.example")]
     [InlineData("Ollama:Timeout", "00:00:00")]
     [InlineData("Ollama:NumCtx", "10")]
-    [InlineData("Ollama:MaxConcurrency", "0")]
+    [InlineData("Ollama:YieldMaxCycles", "-1")]
+    [InlineData("Ollama:YieldMaxCycles", "1001")]
     [InlineData("Ollama:MaxInputChars", "60000")]   // more than NumCtx (8192 in the sample) x 3: may not fit the context
     [InlineData("Ollama:Think", "true")]            // think is always off; thinking content is rejected
     public void Ollama_rejects(string key, string value) => Should.Throw<OptionsValidationException>(() => Options<OllamaOptions>((key, value)));

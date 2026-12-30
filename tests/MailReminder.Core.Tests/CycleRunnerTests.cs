@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using static MailReminder.Core.Tests.Harness;
 using static MailReminder.Core.Tests.TestData;
 
@@ -106,6 +107,72 @@ public class CycleRunnerTests
 
         await h.Runner.RunOnceAsync(default);             // a parked message is never retried again
         h.Extractor.Calls.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task A_cycle_held_back_for_another_model_leaves_the_mail_pending_and_is_not_an_outage()
+    {
+        var first = new FakeSource("a", Msg("m1", account: "a"));
+        var second = new FakeSource("b", Msg("m2", account: "b"));
+        var h = new Harness(null, [first, second]);
+        using var _ = h;
+        h.Host.YieldFails = new ModelHeldBackException("Ollama has other:1b loaded, so this cycle waits");
+
+        var summary = await h.Runner.RunOnceAsync(default);
+
+        summary.HeldBack.ShouldBeTrue();
+        summary.Aborted.ShouldBeFalse();          // a choice, not an outage
+        h.Store.Messages.ShouldBeEmpty();          // nothing recorded: the mail is simply still pending
+        h.Host.Warms.ShouldBe(0);                  // and the model was never loaded
+        (first.Commits, second.Commits).ShouldBe((0, 0));
+        h.Host.Yields.ShouldBe(1);                 // Ollama was asked once for the whole cycle, so two accounts do not use up the cap twice
+        File.Exists(h.HeartbeatPath).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task A_hold_does_not_stop_other_accounts_whose_mail_needs_no_model()
+    {
+        var needsModel = new FakeSource("a", Msg("m1", account: "a"));
+        var invite = new FakeSource("b", Msg("m2", account: "b", calendar: true));   // a native invite: skipped without the model
+        var h = new Harness(null, [needsModel, invite]);
+        using var _ = h;
+        h.Host.YieldFails = new ModelHeldBackException("waiting");
+
+        var summary = await h.Runner.RunOnceAsync(default);
+
+        summary.HeldBack.ShouldBeTrue();
+        invite.Enumerations.ShouldBe(1);
+        invite.Commits.ShouldBe(1);                // its checkpoint moved
+        h.Store.Messages.Select(m => m.Value.MessageId).ShouldBe(["m2"]);
+        needsModel.Commits.ShouldBe(0);            // and the one that needs the model stays pending
+    }
+
+    [Fact]
+    public async Task A_held_account_still_counts_as_polled_so_it_is_not_reported_as_stale()
+    {
+        var h = new Harness(null, [new FakeSource("acct", Msg("m1"))]);
+        using var _ = h;
+        h.Host.YieldFails = new ModelHeldBackException("waiting");
+        var polls = h.Services.GetRequiredService<PollTracker>();
+
+        h.Clock.Now = h.Clock.Now.AddMinutes(90);   // longer than the stale limit since the app started
+        await h.Runner.RunOnceAsync(default);       // held back, but the poll itself worked
+
+        polls.Stale(["acct"], TimeSpan.FromMinutes(60)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Cycles_held_back_never_raise_the_outage_alert_and_the_next_free_cycle_processes_the_mail()
+    {
+        var source = new FakeSource("acct", Msg("m1"));
+        using var h = With(source);
+        h.Host.YieldFails = new ModelHeldBackException("waiting");
+        for (var i = 0; i < 10; i++) (await h.Runner.RunOnceAsync(default)).HeldBack.ShouldBeTrue();
+        h.Alerts.Sent.ShouldBeEmpty();             // ten in a row, and still no "Ollama unavailable"
+
+        h.Host.YieldFails = null;                  // the other model has gone
+        (await h.Runner.RunOnceAsync(default)).Processed.ShouldBe(1);
+        h.Host.Warms.ShouldBe(1);
     }
 
     [Fact]

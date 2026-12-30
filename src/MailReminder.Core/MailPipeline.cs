@@ -10,6 +10,8 @@ public sealed class PipelineState(bool dryRun)
     public bool DryRun { get; } = dryRun;
     /// <summary>The model is loaded at most once per cycle, and only once a message needs it.</summary>
     public bool ModelWarmed { get; set; }
+    /// <summary>Set when Ollama has another model loaded and this cycle chose to wait. Decided once per cycle, so every account is held for the same reason and the held-back count goes up once per cycle.</summary>
+    public string? HeldBackReason { get; set; }
 }
 
 /// <summary>
@@ -71,6 +73,9 @@ public sealed class MailPipeline(
 
         if (!state.ModelWarmed)
         {
+            if (state.HeldBackReason is not null) throw new ModelHeldBackException(state.HeldBackReason);
+            try { await modelHost.YieldIfBusyAsync(ct); }   // may hold the cycle: another model is loaded and Ollama.YieldToOtherModels is on
+            catch (ModelHeldBackException ex) { state.HeldBackReason = ex.Message; throw; }
             await modelHost.WarmAsync(ct);   // only reached when a message needs the model
             state.ModelWarmed = true;
         }

@@ -327,6 +327,120 @@ public class OllamaExtractorTests
         await Should.ThrowAsync<OllamaUnavailableException>(() =>
             Extractor(new FakeHandler().Throw(new HttpRequestException("refused"))).EnsureModelInstalledAsync(default));
 
+    // ---------------- yielding to other models (GET /api/ps) ----------------
+
+    private const string OurModel = "test-model:latest";
+    private static string Ps(params string[] names) =>
+        "{\"models\":[" + string.Join(",", names.Select(n => $"{{\"name\":\"{n}\",\"model\":\"{n}\",\"expires_at\":\"2026-12-30T11:00:00Z\",\"size_vram\":1,\"context_length\":8192}}")) + "]}";
+
+    private static OllamaExtractor Yielding(FakeHandler h, ModelBackoff backoff, int maxCycles = 6, bool on = true) =>
+        Extractor(h, o => { o.YieldToOtherModels = on; o.YieldMaxCycles = maxCycles; }, backoff);
+
+    private static ModelBackoff NewBackoff() => new(TimeProvider.System);
+
+    [Fact]
+    public async Task With_the_option_off_ollama_is_not_even_asked()
+    {
+        var h = new FakeHandler();
+        await Yielding(h, NewBackoff(), on: false).YieldIfBusyAsync(default);
+        h.Requests.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Without_a_tracker_there_is_nothing_to_decide_with_so_ollama_is_not_asked()
+    {
+        var h = new FakeHandler();
+        await Extractor(h, o => o.YieldToOtherModels = true, backoff: null).YieldIfBusyAsync(default);
+        h.Requests.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Another_model_loaded_holds_the_cycle_back_and_the_message_names_it()
+    {
+        var h = new FakeHandler().Reply(Ps("chat-model:7b"));
+        var ex = await Should.ThrowAsync<ModelHeldBackException>(() => Yielding(h, NewBackoff()).YieldIfBusyAsync(default));
+        ex.Message.ShouldContain("chat-model:7b");
+        ex.Message.ShouldContain("held back 1 of 6 cycles");
+        h.Requests.Single().Path.ShouldBe("/api/ps");
+        h.Requests.Single().Method.ShouldBe(HttpMethod.Get);
+    }
+
+    [Theory]
+    [InlineData("[]")]                         // nothing loaded
+    [InlineData("[\"test-model:latest\"]")]       // only ours
+    [InlineData("[\"test-model:latest\",\"chat-model:7b\"]")]   // ours is in memory, so nothing gets pushed out
+    [InlineData("[\"TEST-MODEL\"]")]               // the same name, written differently
+    public async Task Nothing_to_wait_for_goes_ahead(string loadedJson)
+    {
+        var names = System.Text.Json.JsonSerializer.Deserialize<string[]>(loadedJson)!;
+        await Yielding(new FakeHandler().Reply(Ps(names)), NewBackoff()).YieldIfBusyAsync(default);
+    }
+
+    [Fact]
+    public async Task After_the_allowed_cycles_the_load_goes_ahead_and_the_count_starts_again()
+    {
+        var backoff = NewBackoff();
+        var h = new FakeHandler().Reply(Ps("chat-model:7b"));   // the last answer repeats
+        var x = Yielding(h, backoff, maxCycles: 2);
+        await Should.ThrowAsync<ModelHeldBackException>(() => x.YieldIfBusyAsync(default));
+        await Should.ThrowAsync<ModelHeldBackException>(() => x.YieldIfBusyAsync(default));
+        await x.YieldIfBusyAsync(default);                       // the third time: load anyway
+        backoff.Since(DateTimeOffset.MinValue).ShouldBe((2, 1));
+        await Should.ThrowAsync<ModelHeldBackException>(() => x.YieldIfBusyAsync(default));
+    }
+
+    [Fact]
+    public async Task A_limit_of_zero_never_loads_while_another_model_is_there()
+    {
+        var x = Yielding(new FakeHandler().Reply(Ps("chat-model:7b")), NewBackoff(), maxCycles: 0);
+        for (var i = 0; i < 20; i++) await Should.ThrowAsync<ModelHeldBackException>(() => x.YieldIfBusyAsync(default));
+    }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("{}")]                          // no "models" at all
+    [InlineData("{\"models\":\"x\"}")]
+    [InlineData("[]")]
+    public async Task A_reply_that_cannot_be_read_means_no_information_and_the_load_goes_ahead(string body) =>
+        await Yielding(new FakeHandler().Reply(body), NewBackoff()).YieldIfBusyAsync(default);
+
+    [Fact]
+    public async Task An_error_a_refusal_or_a_slow_answer_also_means_no_information()
+    {
+        await Yielding(new FakeHandler().Reply("{}", HttpStatusCode.NotFound), NewBackoff()).YieldIfBusyAsync(default);   // an older Ollama
+        await Yielding(new FakeHandler().Throw(new HttpRequestException("refused")), NewBackoff()).YieldIfBusyAsync(default);
+        await Extractor(new FakeHandler().Hang(), o => { o.YieldToOtherModels = true; o.Timeout = TimeSpan.FromMilliseconds(50); }, NewBackoff()).YieldIfBusyAsync(default);
+    }
+
+    [Fact]
+    public async Task Asking_again_after_a_failed_look_does_not_disturb_the_count_of_held_back_cycles()
+    {
+        var backoff = NewBackoff();
+        await Should.ThrowAsync<ModelHeldBackException>(() => Yielding(new FakeHandler().Reply(Ps("chat-model:7b")), backoff).YieldIfBusyAsync(default));
+        await Yielding(new FakeHandler().Reply("garbage"), backoff).YieldIfBusyAsync(default);
+        backoff.ConsecutiveHeldBack.ShouldBe(1);
+    }
+
+    [Fact]
+    public void The_reply_is_read_defensively()
+    {
+        OllamaExtractor.ParseLoaded("""{"models":[{"name":"a:1","context_length":4096},{"model":"b:2"},{"name":""},"x",{"name":3}]}""")!
+            .Select(m => (m.Name, m.ContextLength)).ShouldBe([("a:1", 4096), ("b:2", null)]);
+        OllamaExtractor.ParseLoaded("""{"models":null}""")!.ShouldBeEmpty();
+        OllamaExtractor.ParseLoaded("""{"models":[]}""")!.ShouldBeEmpty();
+        OllamaExtractor.ParseLoaded("""{"models":[{"name":"a","context_length":"big"}]}""")!.Single().ContextLength.ShouldBeNull();
+        OllamaExtractor.ParseLoaded("[1,2]").ShouldBeNull();
+        OllamaExtractor.ParseLoaded("").ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task Warming_itself_is_unchanged_it_never_asks_what_is_loaded_so_the_command_line_always_loads_the_model()
+    {
+        var h = new FakeHandler().Reply("{\"done\":true,\"done_reason\":\"load\"}");
+        await Yielding(h, NewBackoff()).WarmAsync(default);
+        h.Requests.Select(r => r.Path).ShouldBe(["/api/chat"]);
+    }
+
     // ---------------- warming ----------------
 
     [Fact]

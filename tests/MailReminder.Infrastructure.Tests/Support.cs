@@ -104,12 +104,12 @@ public static class T
         return o;
     }
 
-    public static OllamaExtractor Extractor(FakeHandler handler, Action<OllamaOptions>? tweak = null)
+    public static OllamaExtractor Extractor(FakeHandler handler, Action<OllamaOptions>? tweak = null, ModelBackoff? backoff = null)
     {
         var http = new HttpClient(handler) { BaseAddress = new Uri("http://ollama.example:11434"), Timeout = System.Threading.Timeout.InfiniteTimeSpan };
         var invitees = new InviteesOptions { Spouse = { Aliases = ["partner", "Sam", "support person"] } };
         return new OllamaExtractor(http, Options.Create(Ollama(tweak)), Options.Create(invitees),
-            Options.Create(new WorkerOptions()), NullLogger<OllamaExtractor>.Instance);
+            Options.Create(new WorkerOptions()), NullLogger<OllamaExtractor>.Instance, backoff);
     }
 
     public static MailItem Mail(string body = "Your appointment is Friday 15 January 2027 at 10:30am.", string subject = "Booking",

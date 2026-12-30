@@ -37,6 +37,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<EventBuilder>();
         services.TryAddSingleton<MailPipeline>();
         services.TryAddSingleton<PollTracker>();
+        services.TryAddSingleton<ModelBackoff>();
         services.TryAddSingleton<DailyDigest>();
         services.TryAddSingleton<CycleRunner>();
         return services;

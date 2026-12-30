@@ -206,6 +206,17 @@ public class DailyDigestTests
         text.ShouldNotContain("@");
         text.ShouldNotContain("http");
     }
+
+    private static string Digest(int held, int forced) =>
+        DailyDigest.Compose(new DigestStats(new Dictionary<MessageOutcome, int>(), 0, 0), [], new AlertsOptions(), dryRun: true, ollama: (held, forced));
+
+    [Fact]
+    public void The_digest_says_when_ollama_was_busy_and_stays_silent_when_it_was_not()
+    {
+        Digest(0, 0).ShouldNotContain("Ollama");
+        Digest(3, 1).ShouldContain("Ollama was busy with another model: 3 cycles held back, our model loaded anyway 1 time (counted since the app started)");
+        Digest(1, 0).ShouldContain("1 cycle held back, our model loaded anyway 0 times");
+    }
 }
 
 public class Phase7OptionsTests

@@ -51,7 +51,18 @@ public sealed class OllamaOptions : IValidatableObject
     public double Temperature { get; set; }
     public TimeSpan Timeout { get; set; } = TimeSpan.FromMinutes(2);
     public int MaxInputChars { get; set; } = 24000;
-    public int MaxConcurrency { get; set; } = 1;
+    /// <summary>
+    /// Off by default. When on, a cycle that has mail for the model first asks Ollama what is loaded (<c>/api/ps</c>). If another model is
+    /// loaded and ours is not, the cycle waits (mail stays pending) so it does not push that model out. Meant for an Ollama server that
+    /// other apps share. If your GPU can hold both models, leave it off.
+    /// </summary>
+    public bool YieldToOtherModels { get; set; }
+
+    /// <summary>
+    /// With <see cref="YieldToOtherModels"/> on: how many cycles in a row to wait before loading our model anyway, so a model that is
+    /// always loaded cannot hold mail back forever. 0 means never load while another model is loaded.
+    /// </summary>
+    public int YieldMaxCycles { get; set; } = 6;
 
     public IEnumerable<ValidationResult> Validate(ValidationContext context)
     {
@@ -64,7 +75,7 @@ public sealed class OllamaOptions : IValidatableObject
         if (Timeout <= TimeSpan.Zero) yield return OptionRules.Error(nameof(Timeout), "Timeout must be positive.");
         if (NumCtx < 1024) yield return OptionRules.Error(nameof(NumCtx), "NumCtx must be at least 1024.");
         if (MaxInputChars < 1) yield return OptionRules.Error(nameof(MaxInputChars), "MaxInputChars must be positive.");
-        if (MaxConcurrency < 1) yield return OptionRules.Error(nameof(MaxConcurrency), "MaxConcurrency must be at least 1.");
+        if (YieldMaxCycles is < 0 or > 1000) yield return OptionRules.Error(nameof(YieldMaxCycles), "YieldMaxCycles must be 0 (never load anyway) to 1000.");
         // Ollama silently drops the start of an over-long prompt, which would lose the instructions.
         if (NumCtx >= 1024 && MaxInputChars > NumCtx * 3L)
             yield return OptionRules.Error(nameof(MaxInputChars), $"MaxInputChars ({MaxInputChars}) may not fit in NumCtx ({NumCtx}): keep it at or below NumCtx x 3.");

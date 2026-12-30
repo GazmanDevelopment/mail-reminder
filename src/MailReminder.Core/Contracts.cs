@@ -38,4 +38,10 @@ public interface IModelHost
 
     /// <summary>Loads the model into memory (no messages sent) and returns how long that took.</summary>
     Task<TimeSpan> WarmAsync(CancellationToken ct);
+
+    /// <summary>
+    /// Called by a cycle before it warms the model. Throws <see cref="ModelHeldBackException"/> when another model is loaded and the cycle
+    /// should wait for it (only when <c>Ollama.YieldToOtherModels</c> is on). Never called by the CLI, which always loads the model.
+    /// </summary>
+    Task YieldIfBusyAsync(CancellationToken ct) => Task.CompletedTask;
 }

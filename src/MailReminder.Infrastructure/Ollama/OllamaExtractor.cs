@@ -25,10 +25,13 @@ public sealed class OllamaExtractor : IExtractor, IModelHost
     private readonly ResiliencePipeline _pipeline;
     private readonly JsonNode _schema;
 
+    private readonly ModelBackoff? _backoff;
+
     public OllamaExtractor(HttpClient http, IOptions<OllamaOptions> ollama, IOptions<InviteesOptions> invitees,
-        IOptions<WorkerOptions> worker, ILogger<OllamaExtractor> log)
+        IOptions<WorkerOptions> worker, ILogger<OllamaExtractor> log, ModelBackoff? backoff = null)
     {
         _http = http;
+        _backoff = backoff;
         _o = ollama.Value;
         _spouseAliases = invitees.Value.Spouse.Aliases;
         _tz = TimeZoneInfo.FindSystemTimeZoneById(worker.Value.TimeZone);
@@ -82,6 +85,77 @@ public sealed class OllamaExtractor : IExtractor, IModelHost
         if (!installed.Contains(wanted, StringComparer.Ordinal))
             throw new ModelNotInstalledException(_o.Model, installed.Distinct().Order().ToList());
     }
+
+    /// <summary>
+    /// With Ollama.YieldToOtherModels on, asks Ollama what is loaded (GET /api/ps) and throws <see cref="ModelHeldBackException"/> when another
+    /// model is loaded and ours is not, so the cycle waits instead of pushing that model out. After YieldMaxCycles cycles in a row it lets the
+    /// load go ahead. If Ollama cannot be asked, or answers something unreadable, there is no information and it carries on as it always did.
+    /// </summary>
+    public async Task YieldIfBusyAsync(CancellationToken ct)
+    {
+        if (!_o.YieldToOtherModels || _backoff is null) return;
+
+        List<LoadedModel>? loaded;
+        using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            cts.CancelAfter(_o.Timeout);
+            try
+            {
+                using var resp = await _http.GetAsync("api/ps", cts.Token);
+                loaded = resp.IsSuccessStatusCode ? ParseLoaded(await resp.Content.ReadAsStringAsync(cts.Token)) : null;
+            }
+            catch (HttpRequestException) { loaded = null; }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { loaded = null; }
+        }
+        if (loaded is null)
+        {
+            _log.LogWarning("Could not ask Ollama which models are loaded (GET /api/ps), so the model is loaded as usual.");
+            return;
+        }
+
+        var ours = loaded.FirstOrDefault(m => ModelBackoff.SameModel(m.Name, _o.Model));
+        var others = loaded.Where(m => !ModelBackoff.SameModel(m.Name, _o.Model)).Select(m => m.Name).Distinct().ToList();
+        if (ours is { ContextLength: { } ctx } && ctx != _o.NumCtx)
+            _log.LogDebug("Model {Model} is loaded with a context of {Loaded}, but this app asks for {Wanted}. If that is not just how this Ollama reports it, another app using the same model with a different context may be making the two reload it.", _o.Model, ctx, _o.NumCtx);
+
+        switch (_backoff.Judge(ours is not null, others.Count, _o.YieldMaxCycles))
+        {
+            case BackoffVerdict.Hold:
+                throw new ModelHeldBackException(
+                    $"Ollama has {string.Join(", ", others)} loaded, so this cycle waits for it to unload " +
+                    $"(held back {_backoff.ConsecutiveHeldBack} of {(_o.YieldMaxCycles == 0 ? "no limit" : _o.YieldMaxCycles.ToString(System.Globalization.CultureInfo.InvariantCulture))} cycles)");
+            case BackoffVerdict.Force:
+                _log.LogWarning("Ollama still has {Others} loaded after {Cycles} cycles, so the model is loaded anyway, which may push it out.", string.Join(", ", others), _o.YieldMaxCycles);
+                break;
+        }
+    }
+
+    internal sealed record LoadedModel(string Name, int? ContextLength);
+
+    /// <summary>The models in a GET /api/ps reply. Null when the reply is not the expected shape.</summary>
+    internal static List<LoadedModel>? ParseLoaded(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("models", out var models)) return null;
+            if (models.ValueKind == JsonValueKind.Null) return [];
+            if (models.ValueKind != JsonValueKind.Array) return null;
+            var result = new List<LoadedModel>();
+            foreach (var m in models.EnumerateArray())
+            {
+                if (m.ValueKind != JsonValueKind.Object) continue;
+                var name = Str(m, "name") ?? Str(m, "model");
+                if (string.IsNullOrWhiteSpace(name)) continue;
+                int? ctx = m.TryGetProperty("context_length", out var c) && c.ValueKind == JsonValueKind.Number && c.TryGetInt32(out var n) ? n : null;
+                result.Add(new LoadedModel(name!, ctx));
+            }
+            return result;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    private static string? Str(JsonElement e, string name) => e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
 
     /// <summary>A chat request with no messages makes Ollama load the model. Waits up to LoadTimeout.</summary>
     public async Task<TimeSpan> WarmAsync(CancellationToken ct)

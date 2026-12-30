@@ -3,7 +3,7 @@ using Microsoft.Extensions.Options;
 
 namespace MailReminder.Core;
 
-public sealed record CycleSummary(int Processed, IReadOnlyDictionary<MessageOutcome, int> ByOutcome, int AccountsFailed, bool Aborted);
+public sealed record CycleSummary(int Processed, IReadOnlyDictionary<MessageOutcome, int> ByOutcome, int AccountsFailed, bool Aborted, bool HeldBack = false);
 
 /// <summary>
 /// One polling cycle across every mail source. A source's checkpoint only advances once every message it
@@ -46,7 +46,7 @@ public sealed class CycleRunner(
         if (!w.DryRun) log.LogWarning("LIVE: calendar writes are ON for this cycle (Worker.DryRun is false).");
 
         var byOutcome = new Dictionary<MessageOutcome, int>();
-        var processed = 0; var accountsFailed = 0; var aborted = false;
+        var processed = 0; var accountsFailed = 0; var aborted = false; var heldBack = false;
 
         // Until it has been seen once, check the model tag every cycle: a typo must stop the app with a clear message
         // (ModelNotInstalledException propagates), and an unreachable host just counts as an outage.
@@ -67,6 +67,18 @@ public sealed class CycleRunner(
             try
             {
                 processed += await RunSourceAsync(source, state, byOutcome, ct);
+                polls?.RecordSuccess(source.AccountId);
+                _unauthorizedRuns.Remove(source.AccountId);
+                _failureRuns.Remove(source.AccountId);
+            }
+            catch (ModelHeldBackException ex)
+            {
+                // A choice, not an outage: another model is loaded in Ollama. This account's mail that needs the model stays pending and its
+                // checkpoint stays put, and the next cycle looks again. The poll itself worked, so the account is not stale. The other accounts
+                // carry on: anything that needs no model (native invites, filtered mail) is still dealt with, and anything that does is held for
+                // the same reason without asking Ollama again. Not "aborted", so it does not count towards the outage alert and purge still runs.
+                if (!heldBack) log.LogInformation("Held back: {Message}. Messages stay pending.", ex.Message);
+                heldBack = true;
                 polls?.RecordSuccess(source.AccountId);
                 _unauthorizedRuns.Remove(source.AccountId);
                 _failureRuns.Remove(source.AccountId);
@@ -118,8 +130,8 @@ public sealed class CycleRunner(
         if (!aborted) _abortedInARow = 0;
 
         if (!aborted) await PurgeAsync(ct);
-        log.LogInformation("Cycle done: {Processed} messages, {Failed} accounts failed{Aborted}", processed, accountsFailed, aborted ? ", aborted" : "");
-        return new CycleSummary(processed, byOutcome, accountsFailed, aborted);
+        log.LogInformation("Cycle done: {Processed} messages, {Failed} accounts failed{Aborted}", processed, accountsFailed, aborted ? ", aborted" : heldBack ? ", held back" : "");
+        return new CycleSummary(processed, byOutcome, accountsFailed, aborted, heldBack);
     }
 
     private async Task<int> RunSourceAsync(IMailSource source, PipelineState state, Dictionary<MessageOutcome, int> byOutcome, CancellationToken ct)
