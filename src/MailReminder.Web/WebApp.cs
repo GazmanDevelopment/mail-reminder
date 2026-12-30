@@ -102,6 +102,7 @@ public static class WebApp
             // cut short and then only ever bound as a query parameter; the status must be the exact name of one of the fixed groups.
             // The account is not checked against a list: one with no rows just matches nothing.
             var status = ParseStatus(ctx.Request.Query["status"]);
+            var invite = ParseInvite(ctx.Request.Query["invite"]);
             var sender = MessageFilter.CleanText(ctx.Request.Query["sender"]);
             var subject = MessageFilter.CleanText(ctx.Request.Query["subject"]);
             var account = MessageFilter.CleanText(ctx.Request.Query["account"]);
@@ -111,8 +112,8 @@ public static class WebApp
             try
             {
                 var start = StartOfDay(from, tz); var end = StartOfDay(to.AddDays(1), tz);
-                var filter = new MessageFilter(account, status, sender, subject);
-                var result = await s.Reader.ReadAsync(new MessageLogQuery(start, end, (page - 1) * size, size, filter), ctx.RequestAborted);
+                var filter = new MessageFilter(account, status, sender, subject, invite);
+                var result = await s.Reader.ReadAsync(new MessageLogQuery(start, end, (page - 1) * size, size, filter, s.InviteSwitches), ctx.RequestAborted);
                 var pages = Math.Max(1, (result.Total + size - 1) / size);
                 if (page > pages)   // a page past the end shows the last one, not an empty list
                 {
@@ -120,7 +121,7 @@ public static class WebApp
                     result = await s.Reader.ReadAsync(new MessageLogQuery(start, end, (page - 1) * size, size, filter), ctx.RequestAborted);
                 }
                 var view = new MessagesView(result.Rows, result.Total, from, to, Math.Min(page, pages), pages, size, tz, s.Links, s.DetailDays,
-                    filter, result.Accounts ?? []);
+                    filter, result.Accounts ?? [], s.InviteSwitches);
                 return Html(ctx, Pages.Messages(view, Nonce(ctx)));
             }
             catch (MessageLogUnavailableException)
@@ -172,6 +173,9 @@ public static class WebApp
     internal static StatusGroup? ParseStatus(string? s) =>
         s is not null && Enum.GetNames<StatusGroup>().Contains(s, StringComparer.Ordinal) ? Enum.Parse<StatusGroup>(s) : null;
 
+    internal static InviteFilter? ParseInvite(string? s) =>
+        s is not null && Enum.GetNames<InviteFilter>().Contains(s, StringComparer.Ordinal) ? Enum.Parse<InviteFilter>(s) : null;
+
     /// <summary>Strict yyyy-MM-dd only (what a date input sends). Anything else is ignored and the default applies.</summary>
     internal static DateOnly? ParseDate(string? s) =>
         DateOnly.TryParseExact(s, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d : null;
@@ -188,7 +192,7 @@ public static class WebApp
 public sealed class WebAppServices(
     WebOptions options, PassphraseCheck passphrase, LoginThrottle throttle, SessionStore sessions,
     IMessageLogReader reader, MailLinks links, TimeZoneInfo timeZone, TimeProvider clock, ILogger log,
-    Func<Task>? onLockout = null, TimeProvider? delayClock = null, int detailDays = 30)
+    Func<Task>? onLockout = null, TimeProvider? delayClock = null, int detailDays = 30, InviteSwitches? inviteSwitches = null)
 {
     public WebOptions Options { get; } = options;
     public PassphraseCheck Passphrase { get; } = passphrase;
@@ -200,6 +204,8 @@ public sealed class WebAppServices(
     public TimeProvider Clock { get; } = clock;
     /// <summary>How many days back the page lists: <c>Retention.MessageDetailDays</c>, after which subject and sender are blanked.</summary>
     public int DetailDays { get; } = Math.Max(1, detailDays);
+    /// <summary>Which invitees are switched on in the settings, so a shadow-mode "would invite" matches what going live would do.</summary>
+    public InviteSwitches InviteSwitches { get; } = inviteSwitches ?? InviteSwitches.AllOn;
     public ILogger Log { get; } = log;
     /// <summary>The clock that waits out the delay after a wrong passphrase. Tests pass one that does not really wait.</summary>
     public TimeProvider Delay { get; } = delayClock ?? TimeProvider.System;

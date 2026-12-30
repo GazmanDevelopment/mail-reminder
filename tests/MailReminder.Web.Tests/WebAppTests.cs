@@ -43,7 +43,7 @@ public sealed class WebHarness : IAsyncDisposable
     public WebApplication App { get; private set; } = null!;
     public HttpClient Client { get; private set; } = null!;
 
-    public static async Task<WebHarness> StartAsync(Action<WebOptions>? configure = null, int detailDays = 30)
+    public static async Task<WebHarness> StartAsync(Action<WebOptions>? configure = null, int detailDays = 30, InviteSwitches? inviteSwitches = null)
     {
         var h = new WebHarness();
         configure?.Invoke(h.Options);
@@ -55,7 +55,7 @@ public sealed class WebHarness : IAsyncDisposable
         var services = new WebAppServices(h.Options, new PassphraseCheck(Passphrase),
             new LoginThrottle(h.Options.MaxFailures, TimeSpan.FromMinutes(h.Options.LockoutMinutes), h.Clock),
             new SessionStore(TimeSpan.FromHours(h.Options.SessionHours), h.Clock),
-            h.Reader, new MailLinks(accounts), TimeZoneInfo.FindSystemTimeZoneById("Australia/Sydney"), h.Clock, NullLogger.Instance, detailDays: detailDays,
+            h.Reader, new MailLinks(accounts), TimeZoneInfo.FindSystemTimeZoneById("Australia/Sydney"), h.Clock, NullLogger.Instance, detailDays: detailDays, inviteSwitches: inviteSwitches,
             onLockout: () => { h.Lockouts++; return Task.CompletedTask; }, delayClock: h.Clock);
 
         var builder = WebApplication.CreateBuilder();
@@ -529,6 +529,69 @@ public class WebAppTests
     }
 
     [Fact]
+    public async Task The_table_has_work_and_spouse_columns_that_say_who_is_or_would_be_invited()
+    {
+        await using var h = await WebHarness.StartAsync();
+        MessageLogItem Item(ReminderStatus st, InviteRole[] resolved, InviteRole[]? invited) =>
+            new("bill", "Water Co", null, null, ValidationStatus.Accepted, Invites: new ItemInvites(resolved, invited, st));
+        h.Reader.Rows.Add(WebHarness.Row("shadow", MessageOutcome.Shadow, items: Item(ReminderStatus.Shadow, [InviteRole.Work], null)));
+        h.Reader.Rows.Add(WebHarness.Row("live", MessageOutcome.Written, items: Item(ReminderStatus.Created, [InviteRole.Spouse, InviteRole.Work], [InviteRole.Spouse])));
+        h.Reader.Rows.Add(WebHarness.Row("none", MessageOutcome.NoItems));
+        var html = await (await h.GetAsync("/", await h.SignInAsync())).Content.ReadAsStringAsync();
+
+        html.ShouldContain("<th>Work</th><th>Spouse</th>");
+        html.ShouldContain("<span class=\"inv WouldInvite\">Would invite</span>");
+        html.ShouldContain("<span class=\"inv Invited\">Invited</span>");
+        html.ShouldContain("<span class=\"inv SwitchedOff\">Switched off</span>");   // the live row: spouse invited, work chosen but off
+        html.ShouldContain("<span class=\"inv None\">-</span>");
+        html.ShouldContain("\"Would invite\" means shadow mode");
+        html.ShouldNotContain("<p class=\"muted\"></p>");
+        // two cells per row, in the order work then spouse
+        System.Text.RegularExpressions.Regex.Matches(html, "<span class=\"inv ").Count.ShouldBe(6);
+        System.Text.RegularExpressions.Regex.Match(html, "inv (\\w+)\">[^<]*</span></td><td><span class=\"inv (\\w+)\"").Groups.Cast<System.Text.RegularExpressions.Group>().Skip(1).Select(g => g.Value).ShouldBe(["WouldInvite", "NotInvited"]);
+    }
+
+    [Fact]
+    public async Task In_shadow_mode_a_person_whose_invite_is_switched_off_in_the_settings_is_not_promised_an_invite()
+    {
+        await using var h = await WebHarness.StartAsync(inviteSwitches: new InviteSwitches(Work: false, Spouse: true));
+        h.Reader.Rows.Add(WebHarness.Row("both", MessageOutcome.Shadow,
+            items: new MessageLogItem("bill", "Water Co", null, null, ValidationStatus.Accepted, Invites: new ItemInvites([InviteRole.Work, InviteRole.Spouse], null, ReminderStatus.Shadow))));
+        var html = await (await h.GetAsync("/", await h.SignInAsync())).Content.ReadAsStringAsync();
+
+        html.ShouldContain("<span class=\"inv SwitchedOff\">Switched off</span></td><td><span class=\"inv WouldInvite\">Would invite</span>");   // work off, spouse on
+        h.Reader.LastQuery!.Switches.ShouldBe(new InviteSwitches(false, true));   // and the filter is told the same
+    }
+
+    [Fact]
+    public async Task The_invite_filter_reaches_the_reader_shows_in_the_form_and_survives_paging()
+    {
+        await using var h = await WebHarness.StartAsync();
+        for (var i = 0; i < 25; i++) h.Reader.Rows.Add(WebHarness.Row($"m{i}", MessageOutcome.NoItems));
+        var html = await (await h.GetAsync("/?invite=Spouse&page=2", await h.SignInAsync())).Content.ReadAsStringAsync();
+
+        h.Reader.LastQuery!.Filter!.Invite.ShouldBe(InviteFilter.Spouse);
+        html.ShouldContain("<option value=\"Spouse\" selected>Spouse</option>");
+        html.ShouldContain("matching your filters");
+        html.ShouldContain("invite=Spouse&amp;page=3");
+        html.ShouldContain("invite=Spouse&amp;page=1");
+    }
+
+    [Theory]
+    [InlineData("invite=1")]
+    [InlineData("invite=work")]
+    [InlineData("invite=Work,Spouse")]
+    [InlineData("invite=Everyone")]
+    [InlineData("invite=")]
+    public async Task An_invite_filter_that_is_not_one_of_the_three_is_ignored(string query)
+    {
+        await using var h = await WebHarness.StartAsync();
+        (await h.GetAsync("/?" + query, await h.SignInAsync())).StatusCode.ShouldBe(HttpStatusCode.OK);
+        h.Reader.LastQuery!.Filter!.Invite.ShouldBeNull();
+        h.Reader.LastQuery.Filter.IsEmpty.ShouldBeTrue();
+    }
+
+    [Fact]
     public async Task While_the_database_is_not_ready_the_page_says_so_and_nothing_else()
     {
         await using var h = await WebHarness.StartAsync();
@@ -691,7 +754,7 @@ public class WebUiServiceTests
     }
 
     private static WebUiService Service(WebOptions o, string? secret) =>
-        new(Microsoft.Extensions.Options.Options.Create(o), Microsoft.Extensions.Options.Options.Create(new WorkerOptions()), Microsoft.Extensions.Options.Options.Create(new RetentionOptions()), new FakeReader(), new FakeSecrets(secret),
+        new(Microsoft.Extensions.Options.Options.Create(o), Microsoft.Extensions.Options.Options.Create(new WorkerOptions()), Microsoft.Extensions.Options.Options.Create(new RetentionOptions()), Microsoft.Extensions.Options.Options.Create(new InviteesOptions()), new FakeReader(), new FakeSecrets(secret),
             new NoAlerts(), new MailLinks(Microsoft.Extensions.Options.Options.Create(new AccountsOptions())), TimeProvider.System, NullLoggerFactory.Instance);
 
     [Fact]

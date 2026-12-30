@@ -391,7 +391,7 @@ public class SqliteMessageLogReaderTests : IDisposable
         return reader;
     }
 
-    private static MessageLogQuery Q(MessageFilter f, int take = 50) => new(Wide0, Wide1, 0, take, f);
+    private static MessageLogQuery Q(MessageFilter f, int take = 50, InviteSwitches? switches = null) => new(Wide0, Wide1, 0, take, f, switches);
     private static string[] Ids(MessageLogPage p) => [.. p.Rows.Select(r => r.MessageId).OrderBy(x => x, StringComparer.Ordinal)];
 
     [Fact]
@@ -541,6 +541,124 @@ public class SqliteMessageLogReaderTests : IDisposable
         await reader.ReadAsync(Q(new MessageFilter(Sender: "x'); DELETE FROM processed_messages; --")), default);
         Ids(await reader.ReadAsync(Q(new MessageFilter()), default)).Length.ShouldBe(5);
     }
+
+    // ---- who is invited (the Work and Spouse columns, and the "Others invited" filter) ----
+    private static MessageCommit WithReminder(string id, ReminderStatus status, InviteRole[] resolved, InviteRole[]? invited, string key = "r") =>
+        new(new ProcessedMessage("ms-personal", id, MessageOutcome.Shadow, 0, null), new DateTimeOffset(2026, 12, 5, 2, 0, 0, TimeSpan.Zero),
+            [new ItemCommit(new ExtractionRecord(0, "m", "v7", "{\"kind\":\"bill\",\"counterparty\":\"Co\"}", "x", ValidationStatus.Accepted, []),
+                new ReminderCommit(key + id, status, resolved, status == ReminderStatus.Created ? "evt-" + id : null, invited))], "x.example");
+
+    private async Task<SqliteMessageLogReader> WithInvites()
+    {
+        var (store, reader) = await Open();
+        InviteRole[] w = [InviteRole.Work], sp = [InviteRole.Spouse], both = [InviteRole.Work, InviteRole.Spouse];
+        await store.CommitMessageAsync(WithReminder("shadow-work", ReminderStatus.Shadow, w, null), default);
+        await store.CommitMessageAsync(WithReminder("shadow-both", ReminderStatus.Shadow, both, null), default);
+        await store.CommitMessageAsync(WithReminder("shadow-none", ReminderStatus.Shadow, [], null), default);
+        await store.CommitMessageAsync(WithReminder("live-spouse", ReminderStatus.Created, sp, sp), default);
+        await store.CommitMessageAsync(WithReminder("live-off", ReminderStatus.Created, w, []), default);          // chosen, but switched off
+        await store.CommitMessageAsync(WithReminder("live-unknown", ReminderStatus.Created, w, null), default);     // not recorded
+        await store.CommitMessageAsync(Commit("noreminder", new DateTimeOffset(2026, 12, 5, 2, 0, 0, TimeSpan.Zero), MessageOutcome.NoItems) with { Items = [] }, default);
+        return reader;
+    }
+
+    private static InviteState State(MessageLogPage page, string id, InviteRole role) => MessageInvites.For(page.Rows.Single(r => r.MessageId == id), role);
+
+    [Fact]
+    public async Task What_each_reminder_says_about_invites_is_read_back_with_its_item()
+    {
+        var page = await (await WithInvites()).ReadAsync(Q(new MessageFilter()), default);
+
+        State(page, "shadow-work", InviteRole.Work).ShouldBe(InviteState.WouldInvite);
+        State(page, "shadow-work", InviteRole.Spouse).ShouldBe(InviteState.NotInvited);
+        State(page, "shadow-both", InviteRole.Spouse).ShouldBe(InviteState.WouldInvite);
+        State(page, "shadow-none", InviteRole.Work).ShouldBe(InviteState.NotInvited);
+        State(page, "live-spouse", InviteRole.Spouse).ShouldBe(InviteState.Invited);
+        State(page, "live-spouse", InviteRole.Work).ShouldBe(InviteState.NotInvited);
+        State(page, "live-off", InviteRole.Work).ShouldBe(InviteState.SwitchedOff);
+        State(page, "live-unknown", InviteRole.Work).ShouldBe(InviteState.Unknown);
+        State(page, "noreminder", InviteRole.Work).ShouldBe(InviteState.None);
+    }
+
+    [Theory]
+    [InlineData(InviteFilter.Anyone, "live-spouse,shadow-both,shadow-work")]    // invited now, or would be; a switched-off role does not count
+    [InlineData(InviteFilter.Work, "shadow-both,shadow-work")]
+    [InlineData(InviteFilter.Spouse, "live-spouse,shadow-both")]
+    public async Task The_invite_filter_finds_emails_where_that_person_is_or_would_be_invited(InviteFilter filter, string expected)
+    {
+        var page = await (await WithInvites()).ReadAsync(Q(new MessageFilter(Invite: filter)), default);
+        string.Join(",", Ids(page)).ShouldBe(expected);
+    }
+
+    [Fact]
+    public async Task The_filter_agrees_with_the_columns_so_unrecorded_and_switched_off_rows_are_not_matches()
+    {
+        var reader = await WithInvites();
+        var all = await reader.ReadAsync(Q(new MessageFilter()), default);
+        foreach (var role in new[] { InviteRole.Work, InviteRole.Spouse })
+        {
+            var expected = all.Rows.Where(r => MessageInvites.For(r, role) is InviteState.Invited or InviteState.WouldInvite).Select(r => r.MessageId).Order(StringComparer.Ordinal);
+            var found = await reader.ReadAsync(Q(new MessageFilter(Invite: role == InviteRole.Work ? InviteFilter.Work : InviteFilter.Spouse)), default);
+            Ids(found).ShouldBe(expected);
+        }
+        Ids(await reader.ReadAsync(Q(new MessageFilter(Invite: InviteFilter.Anyone)), default)).ShouldNotContain("live-unknown");
+        Ids(await reader.ReadAsync(Q(new MessageFilter(Invite: InviteFilter.Anyone)), default)).ShouldNotContain("live-off");
+    }
+
+    [Theory]
+    [InlineData(false, true, InviteFilter.Work, "")]                                         // work is off: nothing "would" invite them
+    [InlineData(false, true, InviteFilter.Anyone, "live-spouse,shadow-both")]                // only the spouse counts in shadow, plus the real spouse invite
+    [InlineData(true, false, InviteFilter.Spouse, "live-spouse")]                           // spouse off: the shadow rows no longer match, the real invite still does
+    [InlineData(false, false, InviteFilter.Anyone, "live-spouse")]
+    public async Task The_filter_follows_the_settings_in_shadow_mode_exactly_as_the_columns_do(bool work, bool spouse, InviteFilter filter, string expected)
+    {
+        var reader = await WithInvites();
+        var switches = new InviteSwitches(work, spouse);
+        var page = await reader.ReadAsync(Q(new MessageFilter(Invite: filter), switches: switches), default);
+        Ids(page).ShouldBe(expected.Length == 0 ? [] : expected.Split(','));
+
+        // and always the same rows as the columns say
+        var all = await reader.ReadAsync(Q(new MessageFilter()), default);
+        var roles = filter switch { InviteFilter.Work => new[] { InviteRole.Work }, InviteFilter.Spouse => [InviteRole.Spouse], _ => [InviteRole.Work, InviteRole.Spouse] };
+        var byColumns = all.Rows.Where(r => roles.Any(role => MessageInvites.For(r, role, switches) is InviteState.Invited or InviteState.WouldInvite)).Select(r => r.MessageId).Order(StringComparer.Ordinal);
+        Ids(page).ShouldBe(byColumns);
+    }
+
+    [Fact]
+    public async Task A_message_saved_twice_is_judged_by_its_newest_extraction_in_the_list_and_in_the_filter()
+    {
+        var (store, reader) = await Open();
+        // first save: the reminder (and its invite) hangs on the first extraction
+        await store.CommitMessageAsync(WithReminder("twice", ReminderStatus.Shadow, [InviteRole.Work], null), default);
+        // saved again (re-processed): the same item comes back as a repeat, with no reminder of its own
+        var again = WithReminder("twice", ReminderStatus.Shadow, [InviteRole.Work], null);
+        again = again with { Items = [again.Items[0] with { Reminder = null, Extraction = again.Items[0].Extraction with { DuplicateOf = "earlier" } }] };
+        await store.CommitMessageAsync(again, default);
+
+        var row = (await reader.ReadAsync(Q(new MessageFilter()), default)).Rows.Single();
+        row.Items.Single().IsRepeat.ShouldBeTrue();
+        MessageInvites.For(row, InviteRole.Work).ShouldBe(InviteState.None);   // what the list shows ...
+        Ids(await reader.ReadAsync(Q(new MessageFilter(Invite: InviteFilter.Work)), default)).ShouldBeEmpty();   // ... is what the filter uses
+    }
+
+    [Fact]
+    public async Task The_filter_combines_with_the_others_and_never_treats_typed_text_as_sql()
+    {
+        var reader = await WithInvites();
+        Ids(await reader.ReadAsync(Q(new MessageFilter(Invite: InviteFilter.Work, Status: StatusGroup.Shadow)), default)).ShouldBe(["shadow-both", "shadow-work"]);
+        Ids(await reader.ReadAsync(Q(new MessageFilter(Invite: InviteFilter.Spouse, Sender: "nobody")), default)).ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("[]", "")]
+    [InlineData("[\"work\"]", "Work")]
+    [InlineData("[\"WORK\",\"spouse\",\"work\"]", "Work,Spouse")]
+    [InlineData("[\"work\",\"cat\",\"1\",\"\",null]", "Work")]   // unknown names, numbers, blanks and nulls are skipped
+    [InlineData("not json", null)]
+    [InlineData("{\"a\":1}", null)]
+    public void Stored_role_lists_are_read_defensively(string? json, string? expected) =>
+        (SqliteMessageLogReader.Roles(json) is { } r ? string.Join(",", r) : null).ShouldBe(expected);
 
     private static string StripComments(string source) =>
         string.Join('\n', source.Split('\n').Where(l => !l.TrimStart().StartsWith("//") && !l.TrimStart().StartsWith("///")));

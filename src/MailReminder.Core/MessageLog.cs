@@ -66,7 +66,64 @@ public static class MessageDetails
 }
 
 /// <summary>One item the model found in a message, trimmed to what a person needs to recognise the email. Untrusted text: always escape it.</summary>
-public sealed record MessageLogItem(string Kind, string Counterparty, string? Amount, string? Date, ValidationStatus Validation, bool IsRepeat = false);   // IsRepeat: the app saw the same thing in an earlier email or already in the calendar
+public sealed record MessageLogItem(string Kind, string Counterparty, string? Amount, string? Date, ValidationStatus Validation, bool IsRepeat = false,
+    ItemInvites? Invites = null);   // IsRepeat: the app saw the same thing in an earlier email or already in the calendar. Invites: null when this item has no reminder of its own (nothing found, held for review, or a repeat)
+
+/// <summary>
+/// What the reminder made from one item says about who is invited. <see cref="Resolved"/> is who the invite policy chose (recorded in shadow
+/// mode too); <see cref="Invited"/> is who a real event was created with, or null when that was not recorded (the event already existed,
+/// or the row is from before it was recorded). Never an address: roles only.
+/// </summary>
+public sealed record ItemInvites(IReadOnlyList<InviteRole> Resolved, IReadOnlyList<InviteRole>? Invited, ReminderStatus Status);
+
+/// <summary>Whether one role (work or spouse) is invited. Listed from the weakest to the strongest, which is also the order they win in.</summary>
+public enum InviteState
+{
+    None,         // no event or reminder to speak of (nothing found, held for review, a repeat)
+    NotInvited,   // the policy did not choose this person
+    Unknown,      // an event exists but who was invited was not recorded
+    SwitchedOff,  // the policy chose this person, but the option is off in the settings, so the real event has no invite for them
+    WouldInvite,  // shadow mode: this person would be invited once the app writes events
+    Invited,      // the real event was created with this person on it
+}
+
+/// <summary>
+/// Which invitees are switched on in the settings (<c>Invitees.Work.Enabled</c> and <c>Invitees.Spouse.Enabled</c>). In shadow mode the app
+/// records everyone the policy chose, switched on or not, so "would invite" has to ask the settings what going live would really do.
+/// </summary>
+public sealed record InviteSwitches(bool Work, bool Spouse)
+{
+    public static readonly InviteSwitches AllOn = new(true, true);
+    public bool IsOn(InviteRole role) => role == InviteRole.Work ? Work : Spouse;
+}
+
+public static class MessageInvites
+{
+    public static InviteState For(MessageLogItem item, InviteRole role, InviteSwitches? switches = null)
+    {
+        if (item.Invites is not { } i || i.Status is ReminderStatus.Review or ReminderStatus.Failed) return InviteState.None;
+        if (i.Invited?.Contains(role) == true) return InviteState.Invited;
+        var resolved = i.Resolved.Contains(role);
+        if (i.Status == ReminderStatus.Shadow)
+            return !resolved ? InviteState.NotInvited : (switches ?? InviteSwitches.AllOn).IsOn(role) ? InviteState.WouldInvite : InviteState.SwitchedOff;
+        if (i.Invited is null) return InviteState.Unknown;   // a real event, with no record of who was put on it
+        return resolved ? InviteState.SwitchedOff : InviteState.NotInvited;
+    }
+
+    /// <summary>The strongest answer across a message's items, so an email with a bill and an appointment shows "Invited" if either invited.</summary>
+    public static InviteState For(MessageLogRow row, InviteRole role, InviteSwitches? switches = null) =>
+        row.Items.Count == 0 ? InviteState.None : row.Items.Max(i => For(i, role, switches));
+
+    public static string Label(InviteState state) => state switch
+    {
+        InviteState.Invited => "Invited",
+        InviteState.WouldInvite => "Would invite",
+        InviteState.SwitchedOff => "Switched off",
+        InviteState.Unknown => "Not recorded",
+        InviteState.NotInvited => "No",
+        _ => "-",
+    };
+}   // IsRepeat: the app saw the same thing in an earlier email or already in the calendar
 
 /// <summary>One processed message as the web page shows it. The sender and subject are there only until retention blanks them; never a body.</summary>
 public sealed record MessageLogRow(
@@ -80,10 +137,10 @@ public sealed record MessageLogRow(
 /// What to narrow the list to, on top of the date range. Every part is optional and they all have to match. The two text parts are
 /// "contains" searches that ignore capitals (for ordinary letters); the reader treats them as plain text, never as a pattern.
 /// </summary>
-public sealed record MessageFilter(string? Account = null, StatusGroup? Status = null, string? Sender = null, string? Subject = null)
+public sealed record MessageFilter(string? Account = null, StatusGroup? Status = null, string? Sender = null, string? Subject = null, InviteFilter? Invite = null)
 {
     public const int MaxText = 100;
-    public bool IsEmpty => Account is null && Status is null && Sender is null && Subject is null;
+    public bool IsEmpty => Account is null && Status is null && Sender is null && Subject is null && Invite is null;
 
     /// <summary>Text typed into a filter box: cleaned like stored subjects are, cut to <see cref="MaxText"/>, and null when nothing is left.</summary>
     public static string? CleanText(string? text)
@@ -95,7 +152,11 @@ public sealed record MessageFilter(string? Account = null, StatusGroup? Status =
     }
 }
 
-public sealed record MessageLogQuery(DateTimeOffset From, DateTimeOffset ToExclusive, int Skip, int Take, MessageFilter? Filter = null);
+/// <summary>Emails where someone is invited, or would be in shadow mode: anyone, or just the work or spouse invitee.</summary>
+public enum InviteFilter { Anyone, Work, Spouse }
+
+/// <param name="Switches">Which invitees are on in the settings, for the invite filter (null: all on).</param>
+public sealed record MessageLogQuery(DateTimeOffset From, DateTimeOffset ToExclusive, int Skip, int Take, MessageFilter? Filter = null, InviteSwitches? Switches = null);
 
 /// <summary><paramref name="Accounts"/>: every account that has a row in the log (not only those matching), so the page can offer them as choices.</summary>
 public sealed record MessageLogPage(IReadOnlyList<MessageLogRow> Rows, int Total, IReadOnlyList<string>? Accounts = null);

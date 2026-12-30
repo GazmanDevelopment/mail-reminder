@@ -28,6 +28,7 @@ public sealed class WebUiService(
     IOptions<WebOptions> web,
     IOptions<WorkerOptions> worker,
     IOptions<RetentionOptions> retention,
+    IOptions<InviteesOptions> invitees,
     IMessageLogReader reader,
     ISecretProvider secrets,
     IAlertNotifier alerts,
@@ -76,7 +77,8 @@ public sealed class WebUiService(
                 o, new PassphraseCheck(passphrase),
                 new LoginThrottle(o.MaxFailures, TimeSpan.FromMinutes(o.LockoutMinutes), clock),
                 new SessionStore(TimeSpan.FromHours(o.SessionHours), clock),
-                reader, links, tz, clock, _log, onLockout: SendLockoutAlertAsync, detailDays: retention.Value.GetEffectiveMessageDetailDays());
+                reader, links, tz, clock, _log, onLockout: SendLockoutAlertAsync, detailDays: retention.Value.GetEffectiveMessageDetailDays(),
+                inviteSwitches: new InviteSwitches(invitees.Value.Work.Enabled, invitees.Value.Spouse.Enabled));
 
             _app = builder.Build();
             WebApp.Map(_app, services);

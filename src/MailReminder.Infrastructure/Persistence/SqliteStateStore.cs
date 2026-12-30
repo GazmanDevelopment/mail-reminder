@@ -68,6 +68,8 @@ public sealed class SqliteStateStore : IStateStore
         // 5: what a later email is compared with to spot a repeat (kind, cleaned name, time, and for bills amount and reference), kept with each
         // reminder (which is never purged), and, on each extraction, the key of the earlier reminder it repeats. Older rows stay NULL.
         "ALTER TABLE reminders ADD COLUMN match_kind TEXT; ALTER TABLE reminders ADD COLUMN match_party TEXT; ALTER TABLE reminders ADD COLUMN match_at TEXT; ALTER TABLE reminders ADD COLUMN match_amount TEXT; ALTER TABLE reminders ADD COLUMN match_ref TEXT; ALTER TABLE extractions ADD COLUMN duplicate_of TEXT; CREATE INDEX ix_reminders_match ON reminders (match_kind, match_at);",
+        // 6: the web page finds the reminder made from each extraction.
+        "CREATE INDEX ix_reminders_extraction ON reminders (extraction_id);",
     ];
 
     private readonly string _connectionString;

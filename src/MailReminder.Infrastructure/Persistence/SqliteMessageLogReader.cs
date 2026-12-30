@@ -104,6 +104,23 @@ public sealed class SqliteMessageLogReader : IMessageLogReader
         }
         if (f?.Sender is not null) parts.Add("(sender LIKE $sender ESCAPE '\\' OR sender_domain LIKE $sender ESCAPE '\\')");
         if (f?.Subject is not null) parts.Add("subject LIKE $subject ESCAPE '\\'");
+        if (f?.Invite is { } invite)
+        {
+            // Exactly the rows whose column reads "Invited" or "Would invite": a real event's invited list, or in shadow mode the chosen list
+            // limited to the invitees that are switched on. An event with no record of who was invited (invited is null) and a role the
+            // settings switch off are not matches. Like the list, only each item's latest extraction counts (a message saved twice keeps the
+            // newest rows). The patterns and the 1/0 are fixed text, and the lists only ever hold the names the app wrote, such as ["work","spouse"].
+            var on = query.Switches ?? InviteSwitches.AllOn;
+            var tests = new List<string>();
+            if (invite is InviteFilter.Work or InviteFilter.Anyone)
+                tests.Add($"(CASE r.status WHEN 'Shadow' THEN ({(on.Work ? "1" : "0")} AND r.attendees LIKE $work) ELSE r.invited LIKE $work END)");
+            if (invite is InviteFilter.Spouse or InviteFilter.Anyone)
+                tests.Add($"(CASE r.status WHEN 'Shadow' THEN ({(on.Spouse ? "1" : "0")} AND r.attendees LIKE $spouse) ELSE r.invited LIKE $spouse END)");
+            parts.Add("EXISTS (SELECT 1 FROM extractions e JOIN reminders r ON r.extraction_id = e.id " +
+                      "WHERE e.account_id = processed_messages.account_id AND e.message_id = processed_messages.message_id " +
+                      "AND e.id = (SELECT MAX(e2.id) FROM extractions e2 WHERE e2.account_id = e.account_id AND e2.message_id = e.message_id AND e2.item_index = e.item_index) " +
+                      "AND (" + string.Join(" OR ", tests) + "))");
+        }
 
         return (string.Join(" AND ", parts), cmd =>
         {
@@ -115,6 +132,8 @@ public sealed class SqliteMessageLogReader : IMessageLogReader
                 foreach (var (name, i) in Enum.GetNames<MessageOutcome>().Select((n, i) => (n, i))) cmd.Parameters.AddWithValue("$k" + i.ToString(CultureInfo.InvariantCulture), name);
             if (f?.Sender is not null) cmd.Parameters.AddWithValue("$sender", Contains(f.Sender));
             if (f?.Subject is not null) cmd.Parameters.AddWithValue("$subject", Contains(f.Subject));
+            if (f?.Invite is InviteFilter.Work or InviteFilter.Anyone) cmd.Parameters.AddWithValue("$work", "%\"work\"%");
+            if (f?.Invite is InviteFilter.Spouse or InviteFilter.Anyone) cmd.Parameters.AddWithValue("$spouse", "%\"spouse\"%");
         });
     }
 
@@ -123,7 +142,13 @@ public sealed class SqliteMessageLogReader : IMessageLogReader
     private static async Task<IReadOnlyList<MessageLogItem>> ReadItemsAsync(SqliteConnection conn, string account, string message, CancellationToken ct)
     {
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT item_index, raw_json, validation, duplicate_of FROM extractions WHERE account_id = $a AND message_id = $m ORDER BY id";
+        // The reminder made from an item (if it made one) says who was, or would be, invited. Only role names are read from it.
+        cmd.CommandText =
+            """
+            SELECT e.item_index, e.raw_json, e.validation, e.duplicate_of, r.status, r.attendees, r.invited
+            FROM extractions e LEFT JOIN reminders r ON r.extraction_id = e.id
+            WHERE e.account_id = $a AND e.message_id = $m ORDER BY e.id
+            """;
         cmd.Parameters.AddWithValue("$a", account);
         cmd.Parameters.AddWithValue("$m", message);
         var byIndex = new SortedDictionary<int, MessageLogItem>();   // a message that was saved twice keeps its latest rows
@@ -131,9 +156,29 @@ public sealed class SqliteMessageLogReader : IMessageLogReader
         while (await r.ReadAsync(ct))
         {
             if (!Enum.TryParse<ValidationStatus>(r.GetString(2), out var validation)) validation = ValidationStatus.Review;
-            byIndex[r.GetInt32(0)] = Summarise(r.GetString(1), validation) with { IsRepeat = !r.IsDBNull(3) };
+            ItemInvites? invites = null;
+            if (!r.IsDBNull(4) && Enum.TryParse<ReminderStatus>(r.GetString(4), out var status))
+                invites = new ItemInvites(Roles(r.IsDBNull(5) ? null : r.GetString(5)) ?? [], Roles(r.IsDBNull(6) ? null : r.GetString(6)), status);
+            byIndex[r.GetInt32(0)] = Summarise(r.GetString(1), validation) with { IsRepeat = !r.IsDBNull(3), Invites = invites };
         }
         return [.. byIndex.Values];
+    }
+
+    /// <summary>A stored role list such as ["work","spouse"]. Null when nothing was stored; names it does not know are skipped.</summary>
+    internal static List<InviteRole>? Roles(string? json)
+    {
+        if (json is null) return null;
+        try
+        {
+            var roles = new List<InviteRole>();
+            foreach (var name in JsonSerializer.Deserialize<string[]>(json) ?? [])
+            {
+                var role = name?.ToLowerInvariant() switch { "work" => InviteRole.Work, "spouse" => InviteRole.Spouse, _ => (InviteRole?)null };
+                if (role is { } r && !roles.Contains(r)) roles.Add(r);
+            }
+            return roles;
+        }
+        catch (JsonException) { return null; }
     }
 
     /// <summary>The model's output is untrusted. Only a few short fields are read, control characters are dropped and each is cut short.</summary>

@@ -26,7 +26,7 @@ public sealed class MailLinks(IOptions<AccountsOptions> accounts)
 
 public sealed record MessagesView(
     IReadOnlyList<MessageLogRow> Rows, int Total, DateOnly From, DateOnly To, int Page, int PageCount, int PageSize,
-    TimeZoneInfo TimeZone, MailLinks Links, int DetailDays = 0, MessageFilter? Filter = null, IReadOnlyList<string>? Accounts = null);
+    TimeZoneInfo TimeZone, MailLinks Links, int DetailDays = 0, MessageFilter? Filter = null, IReadOnlyList<string>? Accounts = null, InviteSwitches? Switches = null);
 
 /// <summary>
 /// All HTML is built here and every value that did not come from a constant goes through <see cref="Enc"/>. Email-derived text (the
@@ -69,6 +69,7 @@ public static class Pages
         tbody tr:last-child td{border-bottom:0}
         td:nth-child(1),td:nth-child(2),td:last-child{white-space:nowrap}
         td:nth-child(3),td:nth-child(4){word-break:break-word;min-width:9em}
+        td:nth-child(6){min-width:12em}
         a{color:var(--green);font-weight:700;text-underline-offset:2px;white-space:nowrap}
         a:hover{color:var(--green-dark)}
         .badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap}
@@ -79,6 +80,9 @@ public static class Pages
         .filters .f{display:flex;flex-direction:column;gap:4px}
         .filters label{margin:0}
         .filters .f input[type=text]{width:15em;max-width:100%}
+        .inv{white-space:nowrap;font-weight:700}
+        .inv.Invited{color:var(--green)}.inv.WouldInvite{color:#2f4a57}.inv.SwitchedOff{color:#7a4b00}
+        .inv.NotInvited,.inv.None,.inv.Unknown{color:var(--muted);font-weight:400}
         .muted{color:var(--muted);font-size:14px}.err{color:#7f1d1d;font-weight:700;margin:8px 0}
         .login{max-width:360px;margin:10vh auto 0;padding:22px}
         .login h1{margin-bottom:10px}
@@ -113,13 +117,15 @@ public static class Pages
         var filtered = v.Filter is { IsEmpty: false };
         sb.Append($"<p class=\"muted\">{v.Total.ToString(CultureInfo.InvariantCulture)} email{(v.Total == 1 ? "" : "s")} received {Fmt(v.From)} to {Fmt(v.To)}{(filtered ? ", matching your filters" : "")}. ")
           .Append("\"Safe to archive\": the app made an event from everything it found. \"Glance first\": it found nothing in the email, so archive it only if it is not a bill or appointment. \"Keep for now\": something is waiting on you, or no event exists yet. This is advice only: the page cannot change your mail.")
-          .Append(v.DetailDays > 0 ? $" The page lists the last {v.DetailDays.ToString(CultureInfo.InvariantCulture)} days: subjects and senders are removed after that." : "")
+          .Append("</p><p class=\"muted\">Work and Spouse: \"Invited\" means the event was created with that person on it; \"Would invite\" means shadow mode, so nothing has been sent yet; \"Switched off\" means the app chose that person but their invite option is off in your settings; \"Not recorded\" means an event exists but who was invited was not saved; \"-\" means there is no event.")
           .Append("</p>");
+        if (v.DetailDays > 0)
+            sb.Append($"<p class=\"muted\">The page lists the last {v.DetailDays.ToString(CultureInfo.InvariantCulture)} days: subjects and senders are removed after that.</p>");
 
         if (v.Rows.Count == 0) sb.Append(filtered ? "<p>Nothing matches these filters in this range.</p>" : "<p>Nothing in this range.</p>");
         else
         {
-            sb.Append("<div class=\"wrap\"><table><thead><tr><th>Received</th><th>Account</th><th>From</th><th>Subject</th><th>Status</th><th>What it found</th><th>Archive?</th><th></th></tr></thead><tbody>");
+            sb.Append("<div class=\"wrap\"><table><thead><tr><th>Received</th><th>Account</th><th>From</th><th>Subject</th><th>Status</th><th>What it found</th><th>Work</th><th>Spouse</th><th>Archive?</th><th></th></tr></thead><tbody>");
             foreach (var row in v.Rows) AppendRow(sb, row, v);
             sb.Append("</tbody></table></div>");
             AppendPager(sb, v);
@@ -148,7 +154,9 @@ public static class Pages
             if (item.IsRepeat) sb.Append(" <span class=\"muted\">(repeat: already handled)</span>");
             sb.Append("</div>");
         }
-        sb.Append("</td><td>").Append(advice switch
+        sb.Append("</td><td>").Append(InviteCell(MessageInvites.For(row, InviteRole.Work, v.Switches)))
+          .Append("</td><td>").Append(InviteCell(MessageInvites.For(row, InviteRole.Spouse, v.Switches)))
+          .Append("</td><td>").Append(advice switch
           {
               ArchiveAdvice.Safe => "<span class=\"yes\">Safe to archive</span>",
               ArchiveAdvice.CheckFirst => "<span class=\"check\">Glance first: nothing found</span>",
@@ -157,6 +165,9 @@ public static class Pages
         if (link is not null) sb.Append("<a href=\"").Append(Enc(link)).Append("\" target=\"_blank\" rel=\"noopener noreferrer\">Open email</a>");
         sb.Append("</td></tr>");
     }
+
+    private static string InviteCell(InviteState state) =>
+        $"<span class=\"inv {state}\">{Enc(MessageInvites.Label(state))}</span>";
 
     private static void AppendPager(StringBuilder sb, MessagesView v)
     {
@@ -192,6 +203,11 @@ public static class Pages
             sb.Append("</select></div>");
         }
 
+        sb.Append("<div class=\"f\"><label for=\"invite\">Others invited</label><select id=\"invite\" name=\"invite\"><option value=\"\">All</option>");
+        foreach (var (value, text) in new[] { (InviteFilter.Anyone, "Anyone"), (InviteFilter.Work, "Work"), (InviteFilter.Spouse, "Spouse") })
+            sb.Append($"<option value=\"{value}\"{(f.Invite == value ? " selected" : "")}>{text}</option>");
+        sb.Append("</select></div>");
+
         sb.Append($"<div class=\"f\"><label for=\"sender\">Sender contains</label><input id=\"sender\" name=\"sender\" type=\"text\" maxlength=\"{MessageFilter.MaxText}\" value=\"{Enc(f.Sender)}\" autocomplete=\"off\"></div>");
         sb.Append($"<div class=\"f\"><label for=\"subject\">Subject contains</label><input id=\"subject\" name=\"subject\" type=\"text\" maxlength=\"{MessageFilter.MaxText}\" value=\"{Enc(f.Subject)}\" autocomplete=\"off\"></div>");
         sb.Append("<div class=\"f\"><span><button type=\"submit\">Show</button>");
@@ -206,6 +222,7 @@ public static class Pages
         var f = v.Filter;
         if (f?.Status is { } g) q.Append("&status=").Append(g);
         if (f?.Account is not null) q.Append("&account=").Append(Uri.EscapeDataString(f.Account));
+        if (f?.Invite is { } inv) q.Append("&invite=").Append(inv);
         if (f?.Sender is not null) q.Append("&sender=").Append(Uri.EscapeDataString(f.Sender));
         if (f?.Subject is not null) q.Append("&subject=").Append(Uri.EscapeDataString(f.Subject));
         return q.ToString();
